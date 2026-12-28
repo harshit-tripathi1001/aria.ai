@@ -821,3 +821,31 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #2f9e
   .controls{width:100%}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;scroll-behavior:auto!important}}
+
+/* ===== Three screens ===== */
+[hidden]{display:none!important}
+.nav-links a.on{background:var(--ink);color:#fff}
+.landing{padding:56px 0 44px;max-width:640px}
+.landing h2{font-family:"Fraunces",Georgia,serif;font-size:clamp(36px,6vw,62px);line-height:1.08;margin:0 0 16px}
+.landing p{font-size:17px;color:var(--text-secondary);margin:0 0 26px}
+.landing a{color:var(--brand);font-weight:600;padding:10px}
+button.big{padding:15px 28px;font-size:15px}
+.call-layout,.manager-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:stretch}
+.manager-grid{grid-template-columns:minmax(0,1.5fr) minmax(300px,.8fr);align-items:start}
+.manager-grid .section-label{margin-top:0}
+.manager-grid .grid-equal{grid-template-columns:1fr}
+.call-layout .card-hero{min-height:600px;height:calc(100vh - 140px);display:flex;flex-direction:column;justify-content:center}
+.call-layout .call-hero,.call-layout .agent-identity{flex-direction:column;text-align:center;justify-content:center}
+.call-layout .agent-avatar{width:120px;height:120px;font-size:52px}
+.card-hero:has(.status.Speaking,.status.Thinking) .agent-avatar{animation:ring 1.4s ease-out infinite}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(143,224,189,.55)}100%{box-shadow:0 0 0 28px rgba(143,224,189,0)}}
+.call-meta{text-align:center;color:#c3d8cf;margin-top:10px}
+.call-meta b{display:block;font-size:22px;color:#fff}
+.call-layout>div:last-child{display:flex;flex-direction:column}
+.chat-card{flex:1;display:flex;flex-direction:column}
+.chat-card #transcript{flex:1;max-height:calc(100vh - 290px)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+@media (max-width:960px){
+  .call-layout,.manager-grid{grid-template-columns:1fr}
+  .call-layout .card-hero{height:auto;min-height:0}
+}
