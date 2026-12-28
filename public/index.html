@@ -189,6 +189,59 @@
     .panel-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
     .panel-header h2 { margin: 0; }
     .note { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 700px) {
+      .stats-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    .stat-box {
+      background: #f8f6f2;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .stat-label { font-size: 11px; color: var(--muted); }
+    .stat-value { font-size: 22px; font-weight: 700; margin-top: 2px; }
+    .pill.RESOLVED { background: #dcfce7; color: #166534; }
+    .pill.ESCALATED { background: #ffedd5; color: #9a3412; }
+    .pill.UNRESOLVED { background: #fee2e2; color: #991b1b; }
+    .history-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
+    .history-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 12px;
+      cursor: pointer;
+      background: #fff;
+    }
+    .history-item:hover { background: #f8f6f2; }
+    pre.json-box {
+      background: #1f2421;
+      color: #e6f4ea;
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 11.5px;
+      overflow-x: auto;
+      margin: 8px 0 0 0;
+    }
+    .detail-transcript {
+      max-height: 200px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+      font-size: 12px;
+    }
+    .detail-row { padding: 6px 8px; border-radius: 6px; background: #f6f4f0; }
   </style>
 </head>
 <body>
@@ -320,6 +373,58 @@
             <textarea id="customInstructions" rows="3" placeholder="e.g. Tell customers about this week's offer, 10% off orders above ₹999."></textarea>
             <div class="note">Settings are saved in this browser and persist after a refresh.</div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Manager Dashboard (Section 4 Option A) -->
+    <div class="card">
+      <div class="panel-header">
+        <h2>Manager Dashboard</h2>
+        <button id="refreshCallsBtn" class="secondary small">Refresh</button>
+      </div>
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-label">Calls Handled</div>
+          <div id="statTotal" class="stat-value">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Share Resolved</div>
+          <div id="statResolved" class="stat-value">0%</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Follow-Ups Needed</div>
+          <div id="statFollowUps" class="stat-value">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Top Reason</div>
+          <div id="statTopReason" class="stat-value" style="font-size:15px;">—</div>
+        </div>
+      </div>
+      <div class="note" id="topReasonsLine">Top reasons: —</div>
+    </div>
+
+    <!-- Call History & Selected Call Record -->
+    <div class="grid">
+      <div class="card">
+        <div class="panel-header">
+          <h2>Call History</h2>
+          <span class="sub">Saved across refresh & closed tabs</span>
+        </div>
+        <div id="callHistoryList" class="history-list">
+          <div class="note">No calls recorded yet.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="panel-header">
+          <h2 id="recordTitle">Call Record</h2>
+          <span id="recordTools" class="sub"></span>
+        </div>
+        <div id="recordEmpty" class="note">Finish a call or select one from Call History to inspect the structured JSON and timestamped transcript.</div>
+        <div id="recordContent" style="display:none;">
+          <pre id="recordJson" class="json-box"></pre>
+          <div id="recordTranscript" class="detail-transcript"></div>
         </div>
       </div>
     </div>

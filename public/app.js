@@ -43,6 +43,20 @@ const languageSelect = document.getElementById("language");
 const replyLengthSelect = document.getElementById("replyLength");
 const customInstructionsInput = document.getElementById("customInstructions");
 
+const refreshCallsBtn = document.getElementById("refreshCallsBtn");
+const statTotal = document.getElementById("statTotal");
+const statResolved = document.getElementById("statResolved");
+const statFollowUps = document.getElementById("statFollowUps");
+const statTopReason = document.getElementById("statTopReason");
+const topReasonsLine = document.getElementById("topReasonsLine");
+const callHistoryList = document.getElementById("callHistoryList");
+const recordTitle = document.getElementById("recordTitle");
+const recordTools = document.getElementById("recordTools");
+const recordEmpty = document.getElementById("recordEmpty");
+const recordContent = document.getElementById("recordContent");
+const recordJson = document.getElementById("recordJson");
+const recordTranscript = document.getElementById("recordTranscript");
+
 let availableVoices = [];
 let currentSettings = loadSavedSettings();
 
@@ -558,6 +572,11 @@ async function startCall() {
       case "call_ended":
         endCallCleanup();
         refreshOrders();
+        refreshCalls();
+        break;
+      case "call_record":
+        showCallRecord(msg.record);
+        refreshCalls();
         break;
       default:
         break;
@@ -572,6 +591,91 @@ async function startCall() {
     if (inCall) endCallCleanup();
   };
 }
+
+function showCallRecord(record) {
+  if (!record) return;
+  recordEmpty.style.display = "none";
+  recordContent.style.display = "block";
+  recordTitle.textContent = `Call Record — ${record.call_id}`;
+  recordTools.textContent =
+    record.tools_used && record.tools_used.length > 0
+      ? `Tools: ${record.tools_used.join(", ")}`
+      : "Tools: none";
+
+  // Show exact assignment JSON structure first
+  const assignmentJson = {
+    call_id: record.call_id,
+    customer_intent: record.customer_intent,
+    order_id: record.order_id,
+    customer_verified: record.customer_verified,
+    resolution_status: record.resolution_status,
+    tools_used: record.tools_used,
+    handed_off_to_human: record.handed_off_to_human,
+    language: record.language,
+    customer_sentiment: record.customer_sentiment,
+    voice_settings: record.voice_settings,
+    call_summary: record.call_summary,
+  };
+  recordJson.textContent = JSON.stringify(assignmentJson, null, 2);
+
+  recordTranscript.innerHTML = "";
+  for (const t of record.transcript || []) {
+    const row = document.createElement("div");
+    row.className = "detail-row";
+    const time = t.timestamp ? new Date(t.timestamp).toLocaleTimeString() : "";
+    const roleLabel = t.role === "user" ? "Customer" : "Aria";
+    const toolsNote = t.tools?.length ? ` [tools: ${t.tools.join(", ")}]` : "";
+    row.textContent = `[${time}] ${roleLabel}: ${t.text}${toolsNote}`;
+    recordTranscript.appendChild(row);
+  }
+}
+
+function renderDashboard(metrics) {
+  statTotal.textContent = String(metrics.totalCalls ?? 0);
+  statResolved.textContent = `${metrics.resolvedSharePct ?? 0}%`;
+  statFollowUps.textContent = String(metrics.followUpCount ?? 0);
+  statTopReason.textContent = metrics.topReasons?.[0]?.reason || "—";
+  topReasonsLine.textContent =
+    metrics.topReasons && metrics.topReasons.length > 0
+      ? `Top reasons: ${metrics.topReasons.map((r) => `${r.reason} (${r.count})`).join(" • ")}`
+      : "Top reasons: —";
+}
+
+function renderCallHistory(calls) {
+  callHistoryList.innerHTML = "";
+  if (!calls || calls.length === 0) {
+    callHistoryList.innerHTML = '<div class="note">No calls recorded yet.</div>';
+    return;
+  }
+
+  for (const c of calls) {
+    const item = document.createElement("div");
+    item.className = "history-item";
+    const when = c.ended_at ? new Date(c.ended_at).toLocaleString() : "";
+    item.innerHTML = `
+      <div>
+        <strong>${c.call_id}</strong> — ${c.customer_intent || "GENERAL_INQUIRY"}
+        <div class="note">${when} • ${c.language || "English"}${c.order_id ? ` • ${c.order_id}` : ""}</div>
+      </div>
+      <span class="pill ${c.resolution_status || "RESOLVED"}">${c.resolution_status || "RESOLVED"}</span>
+    `;
+    item.addEventListener("click", () => showCallRecord(c));
+    callHistoryList.appendChild(item);
+  }
+}
+
+async function refreshCalls() {
+  try {
+    const res = await fetch("/api/calls");
+    const data = await res.json();
+    renderDashboard(data.metrics || {});
+    renderCallHistory(data.calls || []);
+  } catch {
+    // ignore transient poll error
+  }
+}
+
+refreshCallsBtn.addEventListener("click", refreshCalls);
 
 function endCallCleanup() {
   inCall = false;
@@ -596,3 +700,4 @@ endBtn.addEventListener("click", endCall);
 applySettingsToUI();
 loadVoices();
 refreshOrders();
+refreshCalls();

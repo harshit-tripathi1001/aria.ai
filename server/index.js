@@ -10,6 +10,7 @@ import express from "express";
 import { WebSocketServer } from "ws";
 import { config } from "./config.js";
 import { listOrders, resetOrders } from "./data/orders.js";
+import { defaultCallStore, computeDashboardMetrics } from "./data/callRecords.js";
 import { synthesizeSpeech } from "./services/tts.js";
 import { CallSession } from "./callSession.js";
 
@@ -46,6 +47,21 @@ app.get("/api/orders", (_req, res) => {
 
 app.post("/api/reset", (_req, res) => {
   res.json({ orders: resetOrders() });
+});
+
+app.get("/api/calls", (_req, res) => {
+  const calls = defaultCallStore.list();
+  const metrics = computeDashboardMetrics(calls);
+  res.json({ calls, metrics });
+});
+
+app.get("/api/calls/:id", (req, res) => {
+  const call = defaultCallStore.get(req.params.id);
+  if (!call) {
+    res.status(404).json({ error: "Call record not found." });
+    return;
+  }
+  res.json({ call });
 });
 
 app.post("/api/tts-preview", async (req, res) => {

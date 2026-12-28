@@ -14,6 +14,9 @@ client/dist/
 scripts/audio_samples/*.wav
 scripts/audio_samples/*.mp3
 
+# Local runtime call history (never commit demo call logs)
+server/data/call_history.json
+
 # Logs & OS files
 *.log
 .DS_Store

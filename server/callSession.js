@@ -13,6 +13,7 @@ import { createToolSession } from "./agent/tools.js";
 import { runAgentTurnStream } from "./agent/orchestrator.js";
 import { createSttStream } from "./services/stt.js";
 import { synthesizeSpeech } from "./services/tts.js";
+import { defaultCallStore, generateCallRecord } from "./data/callRecords.js";
 
 /**
  * Detect explicit customer requests to end/hang up the call
@@ -53,6 +54,13 @@ export class CallSession {
     this.silenceEndCallMs = options.silenceEndCallMs ?? config.silenceEndCallMs;
     this.ttsFn = options.ttsFn ?? synthesizeSpeech;
     this.sttFactory = options.sttFactory ?? createSttStream;
+    this.callStore = options.callStore ?? defaultCallStore;
+    this.summaryLlmFn = options.summaryLlmFn;
+
+    this.callId = null;
+    this.startedAt = null;
+    this.transcript = [];
+    this.recordSaved = false;
 
     this.turnSeq = 0;
     this.activeAbort = null;
@@ -161,12 +169,14 @@ export class CallSession {
   async speakSystemMessage(text, isEnding = false) {
     this.clearSilenceTimer();
     const turnId = `sys_${++this.turnSeq}`;
+    const timestamp = new Date().toISOString();
+    this.transcript.push({ role: "assistant", text, timestamp, tools: [] });
     this.send({
       type: "transcript",
       role: "assistant",
       text,
       turnId,
-      timestamp: new Date().toISOString(),
+      timestamp,
     });
     this.setStatus("Speaking");
     this.isSpeaking = true;
@@ -209,6 +219,10 @@ export class CallSession {
   start(initialSettings = {}) {
     if (this.active) return;
     this.active = true;
+    this.callId = this.callStore.nextCallId();
+    this.startedAt = new Date().toISOString();
+    this.transcript = [];
+    this.recordSaved = false;
     this.history = [];
     this.toolSession = createToolSession();
     this.settings = { ...this.settings, ...initialSettings };
@@ -401,12 +415,14 @@ export class CallSession {
     this.currentMetrics.set(turnId, metrics);
 
     this.isThinking = true;
+    const userTimestamp = new Date().toISOString();
+    this.transcript.push({ role: "user", text, timestamp: userTimestamp, tools: [] });
     this.send({
       type: "transcript",
       role: "user",
       text,
       turnId,
-      timestamp: new Date().toISOString(),
+      timestamp: userTimestamp,
     });
 
     // Honor explicit "end the call" / goodbye requests by playing a polite goodbye and closing
@@ -468,15 +484,23 @@ export class CallSession {
       await this.ttsChain;
       if (signal.aborted) return;
 
+      const assistantTimestamp = new Date().toISOString();
+      const toolsForTurn = result.toolEvents.map((t) => t.name);
+      this.transcript.push({
+        role: "assistant",
+        text: result.reply,
+        timestamp: assistantTimestamp,
+        tools: toolsForTurn,
+      });
       this.send({
         type: "transcript",
         role: "assistant",
         text: result.reply,
         turnId,
-        timestamp: new Date().toISOString(),
+        timestamp: assistantTimestamp,
         provider: result.provider,
         usedFallback: result.usedFallback,
-        tools: result.toolEvents.map((t) => t.name),
+        tools: toolsForTurn,
       });
 
       if (this.toolSession.handoff) {
@@ -509,6 +533,34 @@ export class CallSession {
     }
   }
 
+  async saveCallRecord(reason) {
+    if (this.recordSaved || !this.callId) return null;
+    this.recordSaved = true;
+
+    const record = await generateCallRecord(
+      {
+        transcript: structuredClone(this.transcript),
+        toolsUsed: [...this.toolSession.toolsUsed],
+        orderId: this.toolSession.orderId,
+        customerVerified: this.toolSession.customerVerified,
+        handedOffToHuman: this.toolSession.handedOffToHuman,
+        handoff: this.toolSession.handoff,
+        settings: { ...this.settings },
+        endReason: reason,
+        startedAt: this.startedAt,
+        endedAt: new Date().toISOString(),
+      },
+      {
+        callId: this.callId,
+        ...(this.summaryLlmFn ? { llmFn: this.summaryLlmFn } : {}),
+      }
+    );
+
+    this.callStore.save(record);
+    this.send({ type: "call_record", record });
+    return record;
+  }
+
   stop(reason = "user_ended") {
     if (!this.active) return;
     this.active = false;
@@ -520,5 +572,7 @@ export class CallSession {
     }
     this.setStatus("Idle");
     this.send({ type: "call_ended", reason });
+    // Save record asynchronously even if browser tab disconnected
+    void this.saveCallRecord(reason);
   }
 }
