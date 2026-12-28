@@ -1,10 +1,22 @@
 /**
- * Minimal browser voice client for Step 4 testing:
- *  - Streams mic audio as 16kHz linear16 PCM to /ws/call
- *  - Plays queued WAV replies from Sarvam Bulbul v4 Flash
- *  - Client-side RMS VAD barge-in (ignores light background noise)
- *  - Reports playback_started back to server for true end-to-end latency
+ * Browser voice client for Aria (Step 5):
+ *  - Live 16kHz PCM mic stream to /ws/call
+ *  - Full Voice Control Panel with localStorage persistence, voice previews & reset
+ *  - Test Helper showing live orders + "Reset demo data"
+ *  - Human handoff screen card (simulated)
+ *  - RMS VAD barge-in + audio_done/playback_finished handshake for silence timer
  */
+
+const SETTINGS_STORAGE_KEY = "aria_voice_settings_v1";
+
+const DEFAULT_SETTINGS = {
+  speed: 1.0,
+  tone: "Friendly",
+  voice: "",
+  language: "Auto-detect",
+  replyLength: "Short",
+  customInstructions: "",
+};
 
 const startBtn = document.getElementById("startBtn");
 const endBtn = document.getElementById("endBtn");
@@ -13,11 +25,26 @@ const errorBox = document.getElementById("errorBox");
 const transcriptEl = document.getElementById("transcript");
 const interimEl = document.getElementById("interim");
 
+const handoffCard = document.getElementById("handoffCard");
+const hoCustomer = document.getElementById("hoCustomer");
+const hoOrder = document.getElementById("hoOrder");
+const hoReason = document.getElementById("hoReason");
+const hoSummary = document.getElementById("hoSummary");
+
+const ordersBody = document.getElementById("ordersBody");
+const resetOrdersBtn = document.getElementById("resetOrdersBtn");
+const resetSettingsBtn = document.getElementById("resetSettingsBtn");
+const voiceListEl = document.getElementById("voiceList");
+
 const speedInput = document.getElementById("speed");
 const speedLabel = document.getElementById("speedLabel");
 const toneSelect = document.getElementById("tone");
 const languageSelect = document.getElementById("language");
 const replyLengthSelect = document.getElementById("replyLength");
+const customInstructionsInput = document.getElementById("customInstructions");
+
+let availableVoices = [];
+let currentSettings = loadSavedSettings();
 
 let ws = null;
 let audioCtx = null;
@@ -37,25 +64,201 @@ const BARGE_IN_RMS_THRESHOLD = 0.055;
 const BARGE_IN_FRAMES_REQUIRED = 6;
 let loudFrames = 0;
 
-function getSettings() {
-  return {
-    speed: Number(speedInput.value),
-    tone: toneSelect.value,
-    language: languageSelect.value,
-    replyLength: replyLengthSelect.value,
-  };
-}
+const msgByTurn = new Map();
 
-function sendSettingsUpdate() {
-  speedLabel.textContent = `${Number(speedInput.value).toFixed(1)}x`;
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: "settings_update", settings: getSettings() }));
+function loadSavedSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const parsed = JSON.parse(raw);
+    return { ...DEFAULT_SETTINGS, ...parsed };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
   }
 }
 
-[speedInput, toneSelect, languageSelect, replyLengthSelect].forEach((el) => {
-  el.addEventListener("input", sendSettingsUpdate);
-  el.addEventListener("change", sendSettingsUpdate);
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(currentSettings));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function applySettingsToUI() {
+  speedInput.value = String(currentSettings.speed);
+  speedLabel.textContent = `${Number(currentSettings.speed).toFixed(1)}x`;
+  toneSelect.value = currentSettings.tone;
+  languageSelect.value = currentSettings.language;
+  replyLengthSelect.value = currentSettings.replyLength;
+  customInstructionsInput.value = currentSettings.customInstructions || "";
+
+  document.querySelectorAll('input[name="voice"]').forEach((radio) => {
+    radio.checked = radio.value === currentSettings.voice;
+  });
+}
+
+function readSettingsFromUI() {
+  const checkedVoice = document.querySelector('input[name="voice"]:checked');
+  currentSettings = {
+    speed: Number(speedInput.value),
+    tone: toneSelect.value,
+    voice: checkedVoice ? checkedVoice.value : currentSettings.voice,
+    language: languageSelect.value,
+    replyLength: replyLengthSelect.value,
+    customInstructions: customInstructionsInput.value,
+  };
+  speedLabel.textContent = `${Number(currentSettings.speed).toFixed(1)}x`;
+  saveSettings();
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "settings_update", settings: currentSettings }));
+  }
+}
+
+[speedInput, toneSelect, languageSelect, replyLengthSelect, customInstructionsInput].forEach((el) => {
+  el.addEventListener("input", readSettingsFromUI);
+  el.addEventListener("change", readSettingsFromUI);
+});
+
+resetSettingsBtn.addEventListener("click", () => {
+  currentSettings = {
+    ...DEFAULT_SETTINGS,
+    voice: availableVoices[0]?.id || "",
+  };
+  applySettingsToUI();
+  saveSettings();
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "settings_update", settings: currentSettings }));
+  }
+});
+
+function renderVoices() {
+  voiceListEl.innerHTML = "";
+  if (!currentSettings.voice && availableVoices.length > 0) {
+    currentSettings.voice = availableVoices[0].id;
+    saveSettings();
+  }
+
+  for (const voice of availableVoices) {
+    const row = document.createElement("div");
+    row.className = "voice-row";
+
+    const label = document.createElement("label");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "voice";
+    radio.value = voice.id;
+    radio.checked = currentSettings.voice === voice.id;
+    radio.addEventListener("change", readSettingsFromUI);
+
+    const span = document.createElement("span");
+    span.textContent = voice.label;
+    label.appendChild(radio);
+    label.appendChild(span);
+
+    const previewBtn = document.createElement("button");
+    previewBtn.type = "button";
+    previewBtn.className = "secondary small";
+    previewBtn.textContent = "Preview";
+    previewBtn.addEventListener("click", () => previewVoice(voice.id, previewBtn));
+
+    row.appendChild(label);
+    row.appendChild(previewBtn);
+    voiceListEl.appendChild(row);
+  }
+}
+
+async function previewVoice(voiceId, btn) {
+  clearError();
+  const originalText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Playing…";
+
+  const previewText =
+    currentSettings.language === "Hindi"
+      ? "नमस्ते! मैं आरिया हूँ ऑरा स्किनकेयर से।"
+      : currentSettings.language === "Hinglish"
+        ? "Namaste! Main Aria hoon Aura Skincare se."
+        : "Hello! I am Aria from Aura Skincare.";
+
+  try {
+    const res = await fetch("/api/tts-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: previewText,
+        pace: currentSettings.speed,
+        speaker: voiceId,
+        language: currentSettings.language,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.audioBase64) {
+      throw new Error(data.error || "Preview failed");
+    }
+    const audio = new Audio(`data:${data.mimeType || "audio/wav"};base64,${data.audioBase64}`);
+    await audio.play();
+    audio.onended = () => {
+      btn.disabled = false;
+      btn.textContent = originalText;
+    };
+    audio.onerror = () => {
+      btn.disabled = false;
+      btn.textContent = originalText;
+    };
+  } catch (err) {
+    showError(`Voice preview error: ${err.message}`);
+    btn.disabled = false;
+    btn.textContent = originalText;
+  }
+}
+
+async function loadVoices() {
+  try {
+    const res = await fetch("/api/voices");
+    const data = await res.json();
+    availableVoices = Array.isArray(data.voices) ? data.voices : [];
+    renderVoices();
+  } catch (err) {
+    showError(`Could not load voices: ${err.message}`);
+  }
+}
+
+function renderOrders(orders) {
+  ordersBody.innerHTML = "";
+  for (const o of orders) {
+    const tr = document.createElement("tr");
+    const statusClass = o.status.split(" ")[0];
+    tr.innerHTML = `
+      <td><strong>${o.order_id}</strong></td>
+      <td>${o.customer}</td>
+      <td>${o.phone_last4}</td>
+      <td>${o.item}</td>
+      <td><span class="pill ${statusClass}">${o.status}</span></td>
+    `;
+    ordersBody.appendChild(tr);
+  }
+}
+
+async function refreshOrders() {
+  try {
+    const res = await fetch("/api/orders");
+    const data = await res.json();
+    renderOrders(data.orders || []);
+  } catch {
+    // ignore transient poll failure
+  }
+}
+
+resetOrdersBtn.addEventListener("click", async () => {
+  clearError();
+  try {
+    const res = await fetch("/api/reset", { method: "POST" });
+    const data = await res.json();
+    renderOrders(data.orders || []);
+  } catch (err) {
+    showError(`Reset demo data failed: ${err.message}`);
+  }
 });
 
 function setStatus(status) {
@@ -73,6 +276,18 @@ function clearError() {
   errorBox.textContent = "";
 }
 
+function showHandoff(handoff) {
+  hoCustomer.textContent = handoff.customer || "Unknown";
+  hoOrder.textContent = handoff.order_id || "N/A";
+  hoReason.textContent = handoff.reason || "-";
+  hoSummary.textContent = handoff.summary || "-";
+  handoffCard.style.display = "block";
+}
+
+function hideHandoff() {
+  handoffCard.style.display = "none";
+}
+
 function addMessage(role, text, metaText = "") {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
@@ -87,8 +302,6 @@ function addMessage(role, text, metaText = "") {
   transcriptEl.scrollTop = transcriptEl.scrollHeight;
   return div;
 }
-
-const msgByTurn = new Map();
 
 function maybeNotifyPlaybackFinished() {
   if (audioDoneForTurn && !isPlaying && playbackQueue.length === 0) {
@@ -180,8 +393,7 @@ function downsampleTo16k(input, inputRate) {
   const newLength = Math.round(input.length / ratio);
   const output = new Float32Array(newLength);
   for (let i = 0; i < newLength; i++) {
-    const idx = Math.floor(i * ratio);
-    output[i] = input[idx];
+    output[i] = input[Math.floor(i * ratio)];
   }
   return output;
 }
@@ -203,7 +415,6 @@ async function startMic() {
     if (!inCall || !ws || ws.readyState !== WebSocket.OPEN) return;
     const input = event.inputBuffer.getChannelData(0);
 
-    // Simple RMS energy check for barge-in while Aria is speaking
     if (isPlaying) {
       let sum = 0;
       for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
@@ -251,6 +462,7 @@ function stopMic() {
 
 async function startCall() {
   clearError();
+  hideHandoff();
   transcriptEl.innerHTML = "";
   interimEl.textContent = "";
   msgByTurn.clear();
@@ -269,7 +481,7 @@ async function startCall() {
     inCall = true;
     startBtn.disabled = true;
     endBtn.disabled = false;
-    ws.send(JSON.stringify({ type: "start_call", settings: getSettings() }));
+    ws.send(JSON.stringify({ type: "start_call", settings: currentSettings }));
   };
 
   ws.onmessage = (event) => {
@@ -303,6 +515,11 @@ async function startCall() {
         }
         break;
       }
+      case "tool":
+        if (msg.name === "cancel_order" && msg.ok) {
+          refreshOrders();
+        }
+        break;
       case "audio":
         if (msg.turnId && msg.turnId !== activeAudioTurnId) {
           activeAudioTurnId = msg.turnId;
@@ -333,16 +550,14 @@ async function startCall() {
         break;
       }
       case "handoff":
-        addMessage(
-          "assistant",
-          `[Human Handoff] Customer: ${msg.handoff.customer} | Order: ${msg.handoff.order_id} | Reason: ${msg.handoff.reason} | Summary: ${msg.handoff.summary}`
-        );
+        showHandoff(msg.handoff);
         break;
       case "error":
         showError(msg.message);
         break;
       case "call_ended":
         endCallCleanup();
+        refreshOrders();
         break;
       default:
         break;
@@ -377,3 +592,7 @@ function endCall() {
 
 startBtn.addEventListener("click", startCall);
 endBtn.addEventListener("click", endCall);
+
+applySettingsToUI();
+loadVoices();
+refreshOrders();

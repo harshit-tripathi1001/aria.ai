@@ -29,6 +29,15 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
+app.get("/api/voices", (_req, res) => {
+  res.json({
+    voices: [
+      { id: config.sarvamDefaultSpeaker, label: "Ishita (Warm Companion)" },
+      { id: config.sarvamSecondarySpeaker, label: "Simran (Clear Support)" },
+    ],
+  });
+});
+
 app.get("/api/orders", (_req, res) => {
   res.json({ orders: listOrders() });
 });

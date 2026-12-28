@@ -14,6 +14,24 @@ import { runAgentTurnStream } from "./agent/orchestrator.js";
 import { createSttStream } from "./services/stt.js";
 import { synthesizeSpeech } from "./services/tts.js";
 
+/**
+ * Detect explicit customer requests to end/hang up the call
+ * in English, Hinglish, or Hindi.
+ */
+export function isEndCallRequest(text) {
+  if (typeof text !== "string") return false;
+  const normalized = text
+    .trim()
+    .toLowerCase()
+    .replace(/[.,!?।]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!normalized) return false;
+  const pattern =
+    /\b(end the call|end this call|end call|hang up|cut the call|disconnect the call|disconnect call|stop the call|goodbye|bye aria|call band karo|call band kar do|call kaat do|call cut karo|call cut kar do|call end karo|call end kar do|phone rakh do)\b|(कॉल बंद|कॉल काट|कॉल खत्म|फोन रख दो|अलविदा)/u;
+  return pattern.test(normalized);
+}
+
 export class CallSession {
   constructor(ws, options = {}) {
     this.ws = ws;
@@ -46,6 +64,7 @@ export class CallSession {
     this.isSpeaking = false;
     this.awaitingPlaybackFinish = false;
     this.pendingEndAfterPlayback = false;
+    this.endReason = "silence_timeout";
     this.silenceTimer = null;
     this.silenceStage = 0; // 0 = waiting for check-in, 1 = checked in once, waiting to end
   }
@@ -102,6 +121,7 @@ export class CallSession {
         await this.speakSystemMessage(checkIn, false);
         // Do NOT re-arm here; wait for browser `playback_finished` of the check-in audio.
       } else {
+        this.endReason = "silence_timeout";
         const goodbye =
           this.settings.language === "Hindi"
             ? "अभी कोई जवाब नहीं मिला, इसलिए मैं कॉल समाप्त कर रही हूँ। धन्यवाद!"
@@ -128,7 +148,7 @@ export class CallSession {
 
     if (this.pendingEndAfterPlayback) {
       this.pendingEndAfterPlayback = false;
-      this.stop("silence_timeout");
+      this.stop(this.endReason || "silence_timeout");
       return;
     }
 
@@ -153,6 +173,7 @@ export class CallSession {
     this.awaitingPlaybackFinish = true;
     if (isEnding) {
       this.pendingEndAfterPlayback = true;
+      if (!this.endReason) this.endReason = "silence_timeout";
     }
 
     try {
@@ -387,6 +408,28 @@ export class CallSession {
       turnId,
       timestamp: new Date().toISOString(),
     });
+
+    // Honor explicit "end the call" / goodbye requests by playing a polite goodbye and closing
+    if (isEndCallRequest(text)) {
+      if (this.activeAbort === abortController) {
+        this.activeAbort = null;
+      }
+      this.isThinking = false;
+      this.endReason = "user_requested_end";
+      const goodbye =
+        /[\u0900-\u097F]/.test(text) || this.settings.language === "Hindi"
+          ? "ऑरा स्किनकेयर को कॉल करने के लिए धन्यवाद! आपका दिन शुभ हो।"
+          : /\b(band|kaat|cut|rakh|shukriya|dhanyavad)\b/i.test(text) ||
+              this.settings.language === "Hinglish"
+            ? "Aura Skincare ko call karne ke liye thank you! Aapka din shubh ho."
+            : "Thank you for calling Aura Skincare! Have a wonderful day.";
+      await this.speakSystemMessage(goodbye, true);
+      if (!this.awaitingPlaybackFinish) {
+        this.stop("user_requested_end");
+      }
+      return;
+    }
+
     this.setStatus("Thinking");
 
     console.log(
