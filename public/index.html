@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aria — Aura Skincare Voice Agent</title>
+  <style>
+    :root {
+      --bg: #f6f4f0;
+      --card: #ffffff;
+      --text: #1f2421;
+      --muted: #656d69;
+      --accent: #2c6e49;
+      --danger: #b42318;
+      --border: #e3dfd7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    .container { max-width: 780px; margin: 0 auto; }
+    header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    h1 { margin: 0; font-size: 22px; }
+    .sub { color: var(--muted); font-size: 13px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    button {
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #startBtn { background: var(--accent); color: #fff; }
+    #endBtn { background: var(--danger); color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .status {
+      margin-left: auto;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      background: #eceae4;
+    }
+    .status.Listening { background: #dcfce7; color: #166534; }
+    .status.Thinking { background: #fef3c7; color: #92400e; }
+    .status.Speaking { background: #dbeafe; color: #1e40af; }
+    .error {
+      display: none;
+      background: #fef2f2;
+      color: var(--danger);
+      border: 1px solid #fecaca;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-top: 10px;
+      font-size: 13px;
+    }
+    .settings {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px;
+      font-size: 13px;
+    }
+    .settings label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+    select, input[type="range"] { width: 100%; }
+    #transcript {
+      max-height: 360px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 14px;
+      line-height: 1.4;
+    }
+    .msg.user { background: #eef6f0; align-self: flex-end; max-width: 85%; }
+    .msg.assistant { background: #f4f2ed; align-self: flex-start; max-width: 85%; }
+    .meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .interim { font-size: 13px; color: var(--muted); font-style: italic; min-height: 18px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Aria — Aura Skincare</h1>
+        <div class="sub">Step 4 minimal voice test page (streaming + filler + barge-in + silence timer)</div>
+      </div>
+    </header>
+
+    <div class="card">
+      <div class="controls">
+        <button id="startBtn">Start Call</button>
+        <button id="endBtn" disabled>End Call</button>
+        <span id="statusPill" class="status Idle">Idle</span>
+      </div>
+      <div id="errorBox" class="error"></div>
+    </div>
+
+    <div class="card settings">
+      <label>
+        Speed: <strong id="speedLabel">1.0x</strong>
+        <input id="speed" type="range" min="0.7" max="1.3" step="0.1" value="1.0" />
+      </label>
+      <label>
+        Tone
+        <select id="tone">
+          <option value="Friendly">Friendly</option>
+          <option value="Formal">Formal</option>
+          <option value="Empathetic">Empathetic</option>
+        </select>
+      </label>
+      <label>
+        Language
+        <select id="language">
+          <option value="Auto-detect">Auto-detect</option>
+          <option value="English">English</option>
+          <option value="Hindi">Hindi</option>
+          <option value="Hinglish">Hinglish</option>
+        </select>
+      </label>
+      <label>
+        Reply length
+        <select id="replyLength">
+          <option value="Short">Short</option>
+          <option value="Detailed">Detailed</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="card">
+      <div id="transcript"></div>
+      <div id="interim" class="interim"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

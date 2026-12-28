@@ -5,10 +5,15 @@
   "type": "module",
   "description": "Aria - AI Voice Agent with Control Panel for Aura Skincare",
   "scripts": {
+    "start": "node server/index.js",
     "test:tts": "node scripts/test-sarvam-tts.js",
     "test": "node --test"
   },
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "ws": "^8.23.4"
   }
 }

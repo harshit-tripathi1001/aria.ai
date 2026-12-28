@@ -42,8 +42,10 @@ export const config = {
   sarvamSecondarySpeaker: process.env.SARVAM_SECONDARY_SPEAKER || "simran_en_customer",
 
   // LLM (swappable primary + optional free fallback)
-  llmProvider: (process.env.LLM_PROVIDER || "groq").toLowerCase(),
-  llmFallbackProvider: (process.env.LLM_FALLBACK_PROVIDER || "").toLowerCase(),
+  llmProvider: (process.env.LLM_PROVIDER || "gemini").toLowerCase(),
+  llmFallbackProvider: (process.env.LLM_FALLBACK_PROVIDER || "groq").toLowerCase(),
+  llmTimeoutMs: Number(process.env.LLM_TIMEOUT_MS || 10000),
+  ttsTimeoutMs: Number(process.env.TTS_TIMEOUT_MS || 10000),
 
   groqApiKey: process.env.GROQ_API_KEY || "",
   groqModel: process.env.GROQ_MODEL || "openai/gpt-oss-20b",

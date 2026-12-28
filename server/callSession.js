@@ -1,0 +1,393 @@
+/**
+ * Manages one live browser voice call session:
+ *  - Deepgram Nova-3 STT stream
+ *  - Streaming LLM orchestrator -> sequential Sarvam Bulbul v4 Flash TTS queue
+ *  - Full stage latency logging (end of speech -> transcript -> first token -> first audio -> playback)
+ *  - Neutral filler speech during tool calls (reports BOTH time-to-filler and time-to-answer)
+ *  - Instant barge-in cancellation via AbortController
+ *  - Two-stage silence timer (check in once, then politely end call)
+ */
+
+import { config } from "./config.js";
+import { createToolSession } from "./agent/tools.js";
+import { runAgentTurnStream } from "./agent/orchestrator.js";
+import { createSttStream } from "./services/stt.js";
+import { synthesizeSpeech } from "./services/tts.js";
+
+export class CallSession {
+  constructor(ws) {
+    this.ws = ws;
+    this.active = false;
+    this.stt = null;
+    this.history = [];
+    this.toolSession = createToolSession();
+    this.settings = {
+      speed: 1.0,
+      tone: "Friendly",
+      voice: config.sarvamDefaultSpeaker,
+      language: "Auto-detect",
+      replyLength: "Short",
+      customInstructions: "",
+    };
+
+    this.turnSeq = 0;
+    this.activeAbort = null;
+    this.currentMetrics = new Map();
+    this.ttsChain = Promise.resolve();
+    this.isSpeaking = false;
+
+    // Silence handling state
+    this.silenceTimer = null;
+    this.silenceStage = 0; // 0 = waiting for check-in, 1 = checked in once, waiting to end
+  }
+
+  send(payload) {
+    if (this.ws.readyState === 1 /* OPEN */) {
+      this.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  setStatus(status) {
+    this.send({ type: "status", status });
+  }
+
+  clearSilenceTimer() {
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+  }
+
+  armSilenceTimer() {
+    this.clearSilenceTimer();
+    if (!this.active) return;
+
+    const delay =
+      this.silenceStage === 0 ? config.silenceCheckInMs : config.silenceEndCallMs;
+
+    this.silenceTimer = setTimeout(async () => {
+      if (!this.active || this.isSpeaking || this.activeAbort) return;
+
+      if (this.silenceStage === 0) {
+        this.silenceStage = 1;
+        const checkIn =
+          this.settings.language === "Hindi"
+            ? "क्या आप अभी भी कॉल पर हैं? मैं आपकी कैसे मदद कर सकती हूँ?"
+            : this.settings.language === "Hinglish"
+              ? "Kya aap abhi bhi call par hain? Main aapki kaise help kar sakti hoon?"
+              : "Are you still there? How can I help you with your order?";
+        await this.speakSystemMessage(checkIn, false);
+        this.armSilenceTimer();
+      } else {
+        const goodbye =
+          this.settings.language === "Hindi"
+            ? "अभी कोई जवाब नहीं मिला, इसलिए मैं कॉल समाप्त कर रही हूँ। धन्यवाद!"
+            : this.settings.language === "Hinglish"
+              ? "Koi response nahi mila, isliye main call end kar rahi hoon. Thank you for calling Aura Skincare!"
+              : "Since I haven't heard anything, I'll end the call now. Thank you for calling Aura Skincare!";
+        await this.speakSystemMessage(goodbye, true);
+        this.stop("silence_timeout");
+      }
+    }, delay);
+  }
+
+  async speakSystemMessage(text, isEnding = false) {
+    const turnId = `sys_${++this.turnSeq}`;
+    this.send({
+      type: "transcript",
+      role: "assistant",
+      text,
+      turnId,
+      timestamp: new Date().toISOString(),
+    });
+    this.setStatus("Speaking");
+    this.isSpeaking = true;
+
+    try {
+      const tts = await synthesizeSpeech({
+        text,
+        pace: this.settings.speed,
+        speaker: this.settings.voice,
+        language: this.settings.language,
+      });
+      this.send({
+        type: "audio",
+        turnId,
+        isFiller: false,
+        audioBase64: tts.audioBase64,
+        mimeType: tts.mimeType,
+        text,
+      });
+    } catch (err) {
+      this.send({ type: "error", message: `TTS error: ${err.message}` });
+    } finally {
+      this.isSpeaking = false;
+      if (!isEnding && this.active) {
+        this.setStatus("Listening");
+      }
+    }
+  }
+
+  start(initialSettings = {}) {
+    if (this.active) return;
+    this.active = true;
+    this.history = [];
+    this.toolSession = createToolSession();
+    this.settings = { ...this.settings, ...initialSettings };
+    this.silenceStage = 0;
+
+    this.stt = createSttStream({
+      onOpen: () => {
+        this.setStatus("Listening");
+        this.armSilenceTimer();
+      },
+      onInterim: (text) => {
+        this.silenceStage = 0;
+        this.clearSilenceTimer();
+        this.send({ type: "interim", text });
+      },
+      onUtteranceEnd: ({ text, speechEndAt, transcriptAt }) => {
+        this.silenceStage = 0;
+        this.clearSilenceTimer();
+        this.handleCustomerTurn({ text, speechEndAt, transcriptAt });
+      },
+      onError: (msg) => {
+        this.send({ type: "error", message: msg });
+      },
+      onClose: () => {
+        // Ignore if call already stopped
+      },
+    });
+
+    if (!this.stt) {
+      this.active = false;
+      this.setStatus("Idle");
+      return;
+    }
+
+    // Brief warm greeting
+    const greeting =
+      this.settings.language === "Hindi"
+        ? "नमस्ते! मैं आरिया हूँ ऑरा स्किनकेयर से। आज मैं आपकी कैसे मदद कर सकती हूँ?"
+        : this.settings.language === "Hinglish"
+          ? "Namaste! Main Aria hoon Aura Skincare se. Aaj main aapki kaise help kar sakti hoon?"
+          : "Hello! I'm Aria from Aura Skincare. How can I help you today?";
+    this.speakSystemMessage(greeting, false);
+  }
+
+  updateSettings(next = {}) {
+    this.settings = { ...this.settings, ...next };
+    console.log(
+      `[Settings] speed=${this.settings.speed} tone=${this.settings.tone} lang=${this.settings.language} len=${this.settings.replyLength}`
+    );
+  }
+
+  handleAudio(pcmBuffer) {
+    if (!this.active || !this.stt) return;
+    this.stt.sendAudio(pcmBuffer);
+  }
+
+  abortActiveTurn(reason = "barge_in") {
+    if (this.activeAbort) {
+      this.activeAbort.abort(new Error(reason));
+      this.activeAbort = null;
+    }
+    this.isSpeaking = false;
+  }
+
+  handleBargeIn() {
+    if (!this.active) return;
+    console.log("[Call] Barge-in detected — aborting active LLM/TTS turn.");
+    this.abortActiveTurn("barge_in");
+    this.silenceStage = 0;
+    this.clearSilenceTimer();
+    this.setStatus("Listening");
+    this.send({ type: "stop_audio" });
+  }
+
+  handlePlaybackStarted({ turnId, isFiller }) {
+    const m = this.currentMetrics.get(turnId);
+    if (!m) return;
+    const now = Date.now();
+    const fromEndMs = now - m.speechEndAt;
+
+    if (isFiller && !m.fillerPlaybackAt) {
+      m.fillerPlaybackAt = now;
+      console.log(
+        `[Latency ${turnId}] FILLER playback: ${fromEndMs}ms from end of speech (transcript=${m.transcriptAt - m.speechEndAt}ms, tts=${m.firstFillerAudioAt - m.transcriptAt}ms)`
+      );
+      this.send({
+        type: "latency",
+        turnId,
+        kind: "filler",
+        timeToFillerMs: fromEndMs,
+        transcriptMs: m.transcriptAt - m.speechEndAt,
+      });
+    } else if (!isFiller && !m.realPlaybackAt) {
+      m.realPlaybackAt = now;
+      console.log(
+        `[Latency ${turnId}] ANSWER playback: ${fromEndMs}ms from end of speech | transcript=${m.transcriptAt - m.speechEndAt}ms | firstToken=${m.firstTokenAt ? m.firstTokenAt - m.speechEndAt : "?"}ms | firstTTS=${m.firstRealAudioAt ? m.firstRealAudioAt - m.speechEndAt : "?"}ms`
+      );
+      this.send({
+        type: "latency",
+        turnId,
+        kind: "answer",
+        timeToAnswerMs: fromEndMs,
+        transcriptMs: m.transcriptAt - m.speechEndAt,
+        firstTokenMs: m.firstTokenAt ? m.firstTokenAt - m.speechEndAt : null,
+        firstTtsAudioMs: m.firstRealAudioAt ? m.firstRealAudioAt - m.speechEndAt : null,
+      });
+    }
+  }
+
+  enqueueTts(turnId, text, isFiller, signal, metrics) {
+    this.ttsChain = this.ttsChain.then(async () => {
+      if (signal.aborted || !this.active) return;
+      try {
+        const tts = await synthesizeSpeech({
+          text,
+          pace: this.settings.speed,
+          speaker: this.settings.voice,
+          language: this.settings.language,
+          signal,
+        });
+        if (signal.aborted || !this.active) return;
+
+        const now = Date.now();
+        if (isFiller && !metrics.firstFillerAudioAt) {
+          metrics.firstFillerAudioAt = now;
+        } else if (!isFiller && !metrics.firstRealAudioAt) {
+          metrics.firstRealAudioAt = now;
+        }
+
+        this.isSpeaking = true;
+        this.setStatus("Speaking");
+        this.send({
+          type: "audio",
+          turnId,
+          isFiller,
+          audioBase64: tts.audioBase64,
+          mimeType: tts.mimeType,
+          text,
+        });
+      } catch (err) {
+        if (signal.aborted) return;
+        this.send({
+          type: "error",
+          message: `Voice synthesis failed: ${err.message}`,
+        });
+      }
+    });
+  }
+
+  async handleCustomerTurn({ text, speechEndAt, transcriptAt }) {
+    if (!this.active) return;
+    this.abortActiveTurn("new_turn");
+
+    const turnId = `t_${++this.turnSeq}`;
+    const abortController = new AbortController();
+    this.activeAbort = abortController;
+    const { signal } = abortController;
+
+    const metrics = {
+      turnId,
+      speechEndAt,
+      transcriptAt,
+      firstTokenAt: null,
+      firstFillerAudioAt: null,
+      firstRealAudioAt: null,
+      fillerPlaybackAt: null,
+      realPlaybackAt: null,
+    };
+    this.currentMetrics.set(turnId, metrics);
+
+    this.send({
+      type: "transcript",
+      role: "user",
+      text,
+      turnId,
+      timestamp: new Date().toISOString(),
+    });
+    this.setStatus("Thinking");
+
+    console.log(
+      `[Turn ${turnId}] end_of_speech -> transcript: ${transcriptAt - speechEndAt}ms | "${text}"`
+    );
+
+    try {
+      const result = await runAgentTurnStream({
+        history: this.history,
+        userText: text,
+        settings: this.settings,
+        session: this.toolSession,
+        signal,
+        onFirstToken: (ts) => {
+          if (!metrics.firstTokenAt) {
+            metrics.firstTokenAt = ts;
+            console.log(
+              `[Turn ${turnId}] first_llm_token: ${ts - speechEndAt}ms from end of speech`
+            );
+          }
+        },
+        onFiller: (fillerText) => {
+          this.enqueueTts(turnId, fillerText, true, signal, metrics);
+        },
+        onSentence: (sentence) => {
+          this.enqueueTts(turnId, sentence, false, signal, metrics);
+        },
+        onToolEvent: (evt) => {
+          this.send({ type: "tool", turnId, name: evt.name, ok: evt.result.ok });
+        },
+      });
+
+      if (signal.aborted) return;
+
+      // Wait for all queued sentence TTS audio to be sent
+      await this.ttsChain;
+      if (signal.aborted) return;
+
+      this.send({
+        type: "transcript",
+        role: "assistant",
+        text: result.reply,
+        turnId,
+        timestamp: new Date().toISOString(),
+        provider: result.provider,
+        usedFallback: result.usedFallback,
+        tools: result.toolEvents.map((t) => t.name),
+      });
+
+      if (this.toolSession.handoff) {
+        this.send({ type: "handoff", handoff: this.toolSession.handoff });
+      }
+    } catch (err) {
+      if (signal.aborted || err?.name === "AbortError") return;
+      this.send({
+        type: "error",
+        message: err.userMessage || err.message || "Something went wrong during the call.",
+      });
+    } finally {
+      if (this.activeAbort === abortController) {
+        this.activeAbort = null;
+      }
+      this.isSpeaking = false;
+      if (this.active) {
+        this.setStatus("Listening");
+        this.armSilenceTimer();
+      }
+    }
+  }
+
+  stop(reason = "user_ended") {
+    if (!this.active) return;
+    this.active = false;
+    this.clearSilenceTimer();
+    this.abortActiveTurn(reason);
+    if (this.stt) {
+      this.stt.close();
+      this.stt = null;
+    }
+    this.setStatus("Idle");
+    this.send({ type: "call_ended", reason });
+  }
+}

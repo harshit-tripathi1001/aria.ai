@@ -1,0 +1,111 @@
+/**
+ * Express + WebSocket Server for Aria (Aura Skincare).
+ * Keeps all API keys strictly on the server; browser connects to /ws/call.
+ */
+
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import express from "express";
+import { WebSocketServer } from "ws";
+import { config } from "./config.js";
+import { listOrders, resetOrders } from "./data/orders.js";
+import { synthesizeSpeech } from "./services/tts.js";
+import { CallSession } from "./callSession.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.resolve(__dirname, "..", "public");
+
+const app = express();
+app.use(express.json());
+app.use(express.static(PUBLIC_DIR));
+
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok: true,
+    llmProvider: config.llmProvider,
+    llmFallbackProvider: config.llmFallbackProvider,
+    ttsModel: config.sarvamTtsModel,
+  });
+});
+
+app.get("/api/orders", (_req, res) => {
+  res.json({ orders: listOrders() });
+});
+
+app.post("/api/reset", (_req, res) => {
+  res.json({ orders: resetOrders() });
+});
+
+app.post("/api/tts-preview", async (req, res) => {
+  try {
+    const { text, pace, speaker, language } = req.body || {};
+    const sampleText =
+      String(text || "").trim() ||
+      "Hello! I am Aria from Aura Skincare. How can I help you today?";
+    const result = await synthesizeSpeech({
+      text: sampleText,
+      pace: Number(pace) || 1.0,
+      speaker: speaker || config.sarvamDefaultSpeaker,
+      language: language || "Auto-detect",
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: "/ws/call" });
+
+wss.on("connection", (ws) => {
+  const session = new CallSession(ws);
+
+  ws.on("message", (data, isBinary) => {
+    if (isBinary) {
+      session.handleAudio(data);
+      return;
+    }
+
+    let msg;
+    try {
+      msg = JSON.parse(data.toString());
+    } catch {
+      return;
+    }
+
+    switch (msg.type) {
+      case "start_call":
+        session.start(msg.settings || {});
+        break;
+      case "end_call":
+        session.stop("user_ended");
+        break;
+      case "settings_update":
+        session.updateSettings(msg.settings || {});
+        break;
+      case "barge_in":
+        session.handleBargeIn();
+        break;
+      case "playback_started":
+        session.handlePlaybackStarted({
+          turnId: msg.turnId,
+          isFiller: Boolean(msg.isFiller),
+        });
+        break;
+      default:
+        break;
+    }
+  });
+
+  ws.on("close", () => {
+    session.stop("disconnect");
+  });
+});
+
+server.listen(config.port, () => {
+  console.log(`Aria server listening on http://localhost:${config.port}`);
+  console.log(
+    `LLM primary=${config.llmProvider} | fallback=${config.llmFallbackProvider || "none"} | TTS=${config.sarvamTtsModel}`
+  );
+});
