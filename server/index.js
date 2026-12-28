@@ -32,7 +32,9 @@ app.get("/api/health", (_req, res) => {
 app.get("/api/voices", (_req, res) => {
   res.json({
     voices: [
-      { id: config.sarvamDefaultSpeaker, label: "Ishita (Warm Companion)" },
+      { id: config.sarvamDefaultSpeaker, label: "Ishita (Soft & Expressive)" },
+      { id: "shalini_enhi_companion", label: "Shalini (Sweet Hinglish)" },
+      { id: "sanchita_en_companion", label: "Sanchita (Lively & Bright)" },
       { id: config.sarvamSecondarySpeaker, label: "Simran (Clear Support)" },
     ],
   });
