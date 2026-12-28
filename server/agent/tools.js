@@ -1,9 +1,23 @@
 /**
  * Tool definitions (OpenAI-compatible JSON schema) and server-side executor
  * for Aria's three required tools (Assignment Feature 4).
+ *
+ * Security / Guardrail design:
+ *  - `cancel_order` does NOT trust a boolean from the LLM. It enforces a true
+ *    two-turn confirmation using `session.pendingCancellation`, `session.turnIndex`,
+ *    and `session.lastUserMessage` (checked in English, Hindi, and Hinglish).
+ *  - Wrong phone-digit attempts are capped at MAX_VERIFICATION_ATTEMPTS per call;
+ *    after that, lookups are locked and Aria is instructed to offer human transfer.
  */
 
-import { verifyAndGetOrder, cancelOrder } from "../data/orders.js";
+import {
+  verifyAndGetOrder,
+  cancelOrder,
+  isExplicitConfirmation,
+  isExplicitDecline,
+} from "../data/orders.js";
+
+export const MAX_VERIFICATION_ATTEMPTS = 3;
 
 export const TOOL_DEFINITIONS = [
   {
@@ -33,7 +47,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "cancel_order",
       description:
-        "Cancel an order that is in Processing. Only call with confirmed=true AFTER you repeated the order ID to the customer and they gave a clear yes. Verification and status rules are enforced in code.",
+        "Request or complete cancellation of an order in Processing. First call marks cancellation as pending (never cancels immediately). On the NEXT customer turn, call this again only after the customer explicitly says yes.",
       parameters: {
         type: "object",
         properties: {
@@ -45,13 +59,8 @@ export const TOOL_DEFINITIONS = [
             type: "string",
             description: "The last 4 digits of the customer's phone number.",
           },
-          confirmed: {
-            type: "boolean",
-            description:
-              "True ONLY if the customer explicitly confirmed cancelling this specific order after being asked.",
-          },
         },
-        required: ["order_id", "phone_last4", "confirmed"],
+        required: ["order_id", "phone_last4"],
       },
     },
   },
@@ -60,7 +69,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "transfer_to_human",
       description:
-        "Transfer the call to a human support agent when the product arrived damaged, the customer asks for a human, or the policies do not cover the question.",
+        "Transfer the call to a human support agent when the product arrived damaged, the customer asks for a human, verification fails repeatedly, or the policies do not cover the question.",
       parameters: {
         type: "object",
         properties: {
@@ -75,7 +84,7 @@ export const TOOL_DEFINITIONS = [
           reason: {
             type: "string",
             description:
-              "Short reason for handoff, e.g. 'Damaged item', 'Requested human', or 'Outside policy'.",
+              "Short reason for handoff, e.g. 'Damaged item', 'Requested human', 'Verification failed', or 'Outside policy'.",
           },
           summary: {
             type: "string",
@@ -89,9 +98,52 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
+/** Create default per-call session state for tool guardrails. */
+export function createToolSession() {
+  return {
+    toolsUsed: [],
+    customerVerified: false,
+    orderId: null,
+    customerName: null,
+    failedVerificationAttempts: 0,
+    turnIndex: 0,
+    lastUserMessage: "",
+    pendingCancellation: null, // { orderId, item, requestedAtTurn }
+    handedOffToHuman: false,
+    handoff: null,
+  };
+}
+
+function recordFailedAttempt(session) {
+  if (!session) return { locked: false, attempts: 0 };
+  session.failedVerificationAttempts = (session.failedVerificationAttempts || 0) + 1;
+  const attempts = session.failedVerificationAttempts;
+  return {
+    locked: attempts >= MAX_VERIFICATION_ATTEMPTS,
+    attempts,
+    remaining: Math.max(0, MAX_VERIFICATION_ATTEMPTS - attempts),
+  };
+}
+
+function checkVerificationLock(session) {
+  if (!session) return null;
+  if ((session.failedVerificationAttempts || 0) >= MAX_VERIFICATION_ATTEMPTS) {
+    return {
+      ok: false,
+      verified: false,
+      verification_locked: true,
+      offer_human_transfer: true,
+      attempts: session.failedVerificationAttempts,
+      error:
+        "Too many failed verification attempts on this call. Do not ask for phone digits again; politely offer to connect the customer to a human agent using transfer_to_human.",
+    };
+  }
+  return null;
+}
+
 /**
  * Execute one tool call safely. Never throws on bad LLM arguments.
- * Optionally updates `session` metadata (used for call records & handoff card).
+ * Enforces two-turn cancellation confirmation and verification attempt cap in code.
  */
 export function executeTool(name, rawArgs = {}, session = null) {
   let args = rawArgs;
@@ -106,32 +158,154 @@ export function executeTool(name, rawArgs = {}, session = null) {
     args = {};
   }
 
-  let result;
-
   switch (name) {
     case "get_order_details": {
-      result = verifyAndGetOrder(args.order_id, args.phone_last4);
-      if (session) {
-        if (!session.toolsUsed.includes(name)) session.toolsUsed.push(name);
-        if (result.verified) {
+      const locked = checkVerificationLock(session);
+      if (locked) return locked;
+
+      const result = verifyAndGetOrder(args.order_id, args.phone_last4);
+      if (session && !session.toolsUsed.includes(name)) session.toolsUsed.push(name);
+
+      if (result.verified) {
+        if (session) {
           session.customerVerified = true;
           session.orderId = result.order.order_id;
           session.customerName = result.order.customer;
         }
+        return result;
       }
+
+      if (result.isMismatch) {
+        const state = recordFailedAttempt(session);
+        return {
+          ...result,
+          attempts_used: state.attempts,
+          attempts_remaining: state.remaining,
+          verification_locked: state.locked,
+          offer_human_transfer: state.locked,
+          error: state.locked
+            ? "Too many wrong verification attempts. Politely apologize and offer to connect the customer to a human agent using transfer_to_human."
+            : result.error,
+        };
+      }
+
       return result;
     }
 
     case "cancel_order": {
-      result = cancelOrder(args.order_id, args.phone_last4, args.confirmed === true);
-      if (session) {
-        if (!session.toolsUsed.includes(name)) session.toolsUsed.push(name);
-        if (result.verified) {
-          session.customerVerified = true;
-          session.orderId = result.order?.order_id || result.order_id || session.orderId;
+      const locked = checkVerificationLock(session);
+      if (locked) return locked;
+
+      const lookup = verifyAndGetOrder(args.order_id, args.phone_last4);
+      if (session && !session.toolsUsed.includes(name)) session.toolsUsed.push(name);
+
+      if (!lookup.ok) {
+        if (lookup.isMismatch) {
+          const state = recordFailedAttempt(session);
+          return {
+            ok: false,
+            cancelled: false,
+            verified: false,
+            attempts_used: state.attempts,
+            attempts_remaining: state.remaining,
+            verification_locked: state.locked,
+            offer_human_transfer: state.locked,
+            error: state.locked
+              ? "Too many wrong verification attempts. Politely apologize and offer to connect the customer to a human agent using transfer_to_human."
+              : lookup.error,
+          };
         }
+        return { ok: false, cancelled: false, verified: false, error: lookup.error };
       }
-      return result;
+
+      const order = lookup.order;
+      if (session) {
+        session.customerVerified = true;
+        session.orderId = order.order_id;
+        session.customerName = order.customer;
+      }
+
+      // Check status BEFORE asking for confirmation (never promise to cancel non-Processing)
+      if (order.status !== "Processing") {
+        if (session) session.pendingCancellation = null;
+        return cancelOrder(order.order_id, args.phone_last4, false);
+      }
+
+      // Require session state for true two-turn enforcement
+      if (!session) {
+        return {
+          ok: false,
+          cancelled: false,
+          verified: true,
+          needs_confirmation: true,
+          order_id: order.order_id,
+          error: "Cancellation requires a verified session and two-turn customer confirmation.",
+        };
+      }
+
+      const pending = session.pendingCancellation;
+      const sameOrderPending = pending && pending.orderId === order.order_id;
+
+      // Step 1 of 2: no pending cancellation yet -> mark pending & ask customer to confirm
+      if (!sameOrderPending) {
+        session.pendingCancellation = {
+          orderId: order.order_id,
+          item: order.item,
+          requestedAtTurn: session.turnIndex,
+        };
+        return {
+          ok: false,
+          cancelled: false,
+          verified: true,
+          needs_confirmation: true,
+          pending_cancellation: true,
+          order_id: order.order_id,
+          item: order.item,
+          error: `Cancellation marked as PENDING for ${order.order_id} (${order.item}). Repeat the order ID and item to the customer and ask for a clear yes before calling cancel_order again on the next turn.`,
+        };
+      }
+
+      // Block double-calls within the same customer turn
+      if (session.turnIndex <= pending.requestedAtTurn) {
+        return {
+          ok: false,
+          cancelled: false,
+          verified: true,
+          needs_confirmation: true,
+          same_turn_blocked: true,
+          order_id: order.order_id,
+          error:
+            "Wait for the customer's next reply before completing cancellation. Ask them clearly to confirm with yes.",
+        };
+      }
+
+      // Step 2 of 2: later turn -> inspect the ACTUAL customer message in code
+      if (isExplicitDecline(session.lastUserMessage)) {
+        session.pendingCancellation = null;
+        return {
+          ok: false,
+          cancelled: false,
+          verified: true,
+          declined: true,
+          order_id: order.order_id,
+          error: `Customer declined cancellation. Order ${order.order_id} remains Processing.`,
+        };
+      }
+
+      if (!isExplicitConfirmation(session.lastUserMessage)) {
+        return {
+          ok: false,
+          cancelled: false,
+          verified: true,
+          needs_confirmation: true,
+          order_id: order.order_id,
+          error: `The customer's latest message was not a clear yes. Ask again clearly whether to cancel ${order.order_id} (${order.item}).`,
+        };
+      }
+
+      // All code-enforced checks passed: verified + Processing + later turn + explicit yes
+      session.pendingCancellation = null;
+      return cancelOrder(order.order_id, args.phone_last4, true);
     }
 
     case "transfer_to_human": {

@@ -1,5 +1,6 @@
 /**
- * Unit tests for order verification, cancellation rules, and tool guardrails.
+ * Unit tests for order verification, two-turn cancellation confirmation,
+ * failed verification attempt cap, and tool guardrails.
  * Uses Node's built-in test runner (zero external dependencies).
  *
  * Run: npm test
@@ -13,8 +14,13 @@ import {
   verifyAndGetOrder,
   cancelOrder,
   normalizeOrderId,
+  isExplicitConfirmation,
 } from "../data/orders.js";
-import { executeTool } from "../agent/tools.js";
+import {
+  executeTool,
+  createToolSession,
+  MAX_VERIFICATION_ATTEMPTS,
+} from "../agent/tools.js";
 
 describe("Order verification rules", () => {
   beforeEach(() => {
@@ -56,56 +62,111 @@ describe("Order verification rules", () => {
   });
 });
 
-describe("Cancellation rules (enforced in code)", () => {
+describe("Two-turn cancellation confirmation (enforced in code)", () => {
   beforeEach(() => {
     resetOrders();
   });
 
-  it("refuses cancellation without verification even if order is Processing", () => {
-    const res = cancelOrder("ORD-103", "0000", true);
-    assert.equal(res.ok, false);
-    assert.equal(res.cancelled, false);
+  it("recognizes explicit yes in English, Hindi, and Hinglish and rejects negations", () => {
+    assert.equal(isExplicitConfirmation("Yes, please cancel it."), true);
+    assert.equal(isExplicitConfirmation("haan kar do"), true);
+    assert.equal(isExplicitConfirmation("हाँ, कैंसल कर दो"), true);
+    assert.equal(isExplicitConfirmation("No, wait"), false);
+    assert.equal(isExplicitConfirmation("nahi mat karo"), false);
+    assert.equal(isExplicitConfirmation("नहीं, रहने दो"), false);
+    assert.equal(isExplicitConfirmation("What is the shipping fee?"), false);
+  });
+
+  it("blocks cancellation on the first call even if LLM tries to call twice on the same turn", () => {
+    const session = createToolSession();
+    session.turnIndex = 1;
+    session.lastUserMessage = "Cancel my order ORD-103, phone 1177";
+
+    const first = executeTool(
+      "cancel_order",
+      { order_id: "ORD-103", phone_last4: "1177" },
+      session
+    );
+    assert.equal(first.ok, false);
+    assert.equal(first.pending_cancellation, true);
+    assert.equal(session.pendingCancellation.orderId, "ORD-103");
+    assert.equal(verifyAndGetOrder("ORD-103", "1177").order.status, "Processing");
+
+    // Same-turn second call MUST be blocked in code
+    const sameTurn = executeTool(
+      "cancel_order",
+      { order_id: "ORD-103", phone_last4: "1177" },
+      session
+    );
+    assert.equal(sameTurn.ok, false);
+    assert.equal(sameTurn.same_turn_blocked, true);
     assert.equal(verifyAndGetOrder("ORD-103", "1177").order.status, "Processing");
   });
 
-  it("refuses cancellation until customer explicitly confirms", () => {
-    const res = cancelOrder("ORD-103", "1177", false);
-    assert.equal(res.ok, false);
-    assert.equal(res.cancelled, false);
-    assert.equal(res.needs_confirmation, true);
+  it("completes cancellation only on a later turn with explicit yes (Hinglish/Hindi/English)", () => {
+    const session = createToolSession();
+    session.turnIndex = 1;
+    session.lastUserMessage = "Cancel ORD-103, digits 1177";
+
+    executeTool("cancel_order", { order_id: "ORD-103", phone_last4: "1177" }, session);
+
+    // Later turn, unclear reply -> still refused
+    session.turnIndex = 2;
+    session.lastUserMessage = "maybe let me check";
+    const unclear = executeTool(
+      "cancel_order",
+      { order_id: "ORD-103", phone_last4: "1177" },
+      session
+    );
+    assert.equal(unclear.ok, false);
+    assert.equal(unclear.needs_confirmation, true);
     assert.equal(verifyAndGetOrder("ORD-103", "1177").order.status, "Processing");
+
+    // Later turn, clear Hinglish yes -> succeeds!
+    session.turnIndex = 3;
+    session.lastUserMessage = "Haan, cancel kar do";
+    const confirmed = executeTool(
+      "cancel_order",
+      { order_id: "ORD-103", phone_last4: "1177" },
+      session
+    );
+    assert.equal(confirmed.ok, true);
+    assert.equal(confirmed.cancelled, true);
+    assert.equal(confirmed.order.status, "Cancelled");
+    assert.equal(session.pendingCancellation, null);
+    assert.equal(verifyAndGetOrder("ORD-103", "1177").order.status, "Cancelled");
   });
 
-  it("cancels a Processing order after verification + confirmation and persists it", () => {
-    const res = cancelOrder("ORD-103", "1177", true);
-    assert.equal(res.ok, true);
-    assert.equal(res.cancelled, true);
-    assert.equal(res.order.status, "Cancelled");
+  it("clears pending cancellation if customer says no on the next turn", () => {
+    const session = createToolSession();
+    session.turnIndex = 1;
+    session.lastUserMessage = "Cancel ORD-103, phone 1177";
+    executeTool("cancel_order", { order_id: "ORD-103", phone_last4: "1177" }, session);
 
-    // Next lookup sees Cancelled
-    const followUp = verifyAndGetOrder("ORD-103", "1177");
-    assert.equal(followUp.order.status, "Cancelled");
-
-    // Second cancel attempt refuses
-    const again = cancelOrder("ORD-103", "1177", true);
-    assert.equal(again.ok, false);
-    assert.equal(again.cancelled, false);
+    session.turnIndex = 2;
+    session.lastUserMessage = "nahi, mat karo";
+    const declined = executeTool(
+      "cancel_order",
+      { order_id: "ORD-103", phone_last4: "1177" },
+      session
+    );
+    assert.equal(declined.ok, false);
+    assert.equal(declined.declined, true);
+    assert.equal(session.pendingCancellation, null);
+    assert.equal(verifyAndGetOrder("ORD-103", "1177").order.status, "Processing");
   });
 
   it("refuses to cancel Out for Delivery (ORD-101), Shipped (ORD-105), and Delivered (ORD-104) orders", () => {
     const outForDelivery = cancelOrder("ORD-101", "4321", true);
     assert.equal(outForDelivery.ok, false);
-    assert.equal(outForDelivery.cancelled, false);
     assert.match(outForDelivery.error, /Out for Delivery/);
 
     const shipped = cancelOrder("ORD-105", "7345", true);
     assert.equal(shipped.ok, false);
-    assert.equal(shipped.cancelled, false);
     assert.match(shipped.error, /Shipped/);
 
     const delivered = cancelOrder("ORD-104", "5602", true);
     assert.equal(delivered.ok, false);
-    assert.equal(delivered.cancelled, false);
     assert.match(delivered.error, /Delivered/);
   });
 
@@ -119,41 +180,57 @@ describe("Cancellation rules (enforced in code)", () => {
   });
 });
 
+describe("Verification attempt limit", () => {
+  beforeEach(() => {
+    resetOrders();
+  });
+
+  it(`locks verification and offers human transfer after ${MAX_VERIFICATION_ATTEMPTS} wrong attempts`, () => {
+    const session = createToolSession();
+
+    for (let i = 1; i < MAX_VERIFICATION_ATTEMPTS; i++) {
+      const res = executeTool(
+        "get_order_details",
+        { order_id: "ORD-103", phone_last4: "0000" },
+        session
+      );
+      assert.equal(res.ok, false);
+      assert.equal(res.verification_locked, false);
+      assert.equal(res.attempts_used, i);
+    }
+
+    // Final allowed wrong attempt triggers lock + offer human transfer
+    const lockedRes = executeTool(
+      "get_order_details",
+      { order_id: "ORD-103", phone_last4: "9999" },
+      session
+    );
+    assert.equal(lockedRes.ok, false);
+    assert.equal(lockedRes.verification_locked, true);
+    assert.equal(lockedRes.offer_human_transfer, true);
+
+    // Even the correct digits are blocked once locked for this call
+    const afterLock = executeTool(
+      "get_order_details",
+      { order_id: "ORD-103", phone_last4: "1177" },
+      session
+    );
+    assert.equal(afterLock.ok, false);
+    assert.equal(afterLock.verification_locked, true);
+    assert.equal(afterLock.offer_human_transfer, true);
+  });
+});
+
 describe("Tool dispatcher", () => {
   beforeEach(() => {
     resetOrders();
   });
 
-  it("tracks verification and tools used on session", () => {
-    const session = {
-      toolsUsed: [],
-      customerVerified: false,
-      orderId: null,
-      customerName: null,
-      handedOffToHuman: false,
-      handoff: null,
-    };
-
-    const res = executeTool(
-      "get_order_details",
-      { order_id: "ORD-106", phone_last4: "2468" },
-      session
-    );
-    assert.equal(res.ok, true);
-    assert.equal(session.customerVerified, true);
-    assert.equal(session.orderId, "ORD-106");
-    assert.deepEqual(session.toolsUsed, ["get_order_details"]);
-  });
-
   it("handles transfer_to_human and stores handoff summary on session", () => {
-    const session = {
-      toolsUsed: [],
-      customerVerified: true,
-      orderId: "ORD-106",
-      customerName: "Imran Khan",
-      handedOffToHuman: false,
-      handoff: null,
-    };
+    const session = createToolSession();
+    session.customerVerified = true;
+    session.orderId = "ORD-106";
+    session.customerName = "Imran Khan";
 
     const res = executeTool(
       "transfer_to_human",

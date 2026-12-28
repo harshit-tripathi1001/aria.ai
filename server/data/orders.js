@@ -101,6 +101,7 @@ export function verifyAndGetOrder(rawOrderId, rawPhoneLast4) {
     return {
       ok: false,
       verified: false,
+      isMismatch: false,
       error: "Both order_id and the last 4 digits of the phone number are required.",
     };
   }
@@ -109,6 +110,7 @@ export function verifyAndGetOrder(rawOrderId, rawPhoneLast4) {
     return {
       ok: false,
       verified: false,
+      isMismatch: true,
       error: "Please provide exactly the last 4 digits of the phone number.",
     };
   }
@@ -118,6 +120,7 @@ export function verifyAndGetOrder(rawOrderId, rawPhoneLast4) {
     return {
       ok: false,
       verified: false,
+      isMismatch: true,
       error: "Order ID and last 4 phone digits did not match. Ask the customer to double-check.",
     };
   }
@@ -130,10 +133,49 @@ export function verifyAndGetOrder(rawOrderId, rawPhoneLast4) {
 }
 
 /**
- * Cancel an order ONLY if:
- *  1. The caller is verified (order_id + phone_last4 match)
- *  2. The customer explicitly confirmed cancellation (confirmed === true)
- *  3. The order status is strictly "Processing"
+ * Strictly checks whether a customer's reply is a clear "yes" to confirm
+ * a pending cancellation in English, Hindi, or Hinglish.
+ * Rejects negations ("no", "nahi", "mat", "नहीं", "मत") and vague/unrelated text.
+ */
+export function isExplicitConfirmation(text) {
+  if (typeof text !== "string") return false;
+  const normalized = text
+    .trim()
+    .toLowerCase()
+    .replace(/[.,!?।]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!normalized) return false;
+
+  // Reject any negation or hesitation immediately
+  const negationPattern =
+    /\b(no|nope|nah|dont|don't|wait|stop|hold|maybe|later|nahi|nahin|na|mat|ruko|rehne)\b|(नहीं|नही|मत|रुको|रहने|ना)/u;
+  if (negationPattern.test(normalized)) return false;
+
+  // Require clear affirmative intent in English, Hinglish, or Hindi
+  const affirmativePattern =
+    /\b(yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|go ahead|proceed|please cancel|cancel it|haan|han|haa|ha|ji|ji haan|ji han|bilkul|theek hai|thik hai|kar do|kardo|cancel kar do|cancel kardo|haanji|hanji)\b|(हाँ|हां|जी|बिल्कुल|ठीक है|कर दो|कैंसल कर दो|पक्का)/u;
+  return affirmativePattern.test(normalized);
+}
+
+/**
+ * Detects an explicit "no" / decline reply in English, Hindi, or Hinglish.
+ */
+export function isExplicitDecline(text) {
+  if (typeof text !== "string") return false;
+  const normalized = text.trim().toLowerCase();
+  const declinePattern =
+    /\b(no|nope|nah|dont|don't|never mind|keep it|nahi|nahin|mat|rehne do|rehne de|cancel mat)\b|(नहीं|नही|मत|रहने दो)/u;
+  return declinePattern.test(normalized);
+}
+
+/**
+ * Cancel an order strictly in code:
+ *  1. Caller must be verified (order_id + phone_last4 match)
+ *  2. Order status must be strictly "Processing"
+ *  3. Two-turn confirmation enforced via session state (`pendingCancellation` +
+ *     a LATER customer turn whose actual text passes `isExplicitConfirmation`)
  */
 export function cancelOrder(rawOrderId, rawPhoneLast4, confirmed = false) {
   const lookup = verifyAndGetOrder(rawOrderId, rawPhoneLast4);
@@ -142,6 +184,7 @@ export function cancelOrder(rawOrderId, rawPhoneLast4, confirmed = false) {
       ok: false,
       cancelled: false,
       verified: false,
+      isMismatch: lookup.isMismatch,
       error: lookup.error,
     };
   }
