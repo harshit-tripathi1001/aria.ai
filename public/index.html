@@ -3,273 +3,66 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Aria — Aura Skincare Voice Agent</title>
-  <style>
-    :root {
-      --bg: #f6f4f0;
-      --card: #ffffff;
-      --text: #1f2421;
-      --muted: #656d69;
-      --accent: #2c6e49;
-      --accent-soft: #eef6f0;
-      --danger: #b42318;
-      --warn-bg: #fff7ed;
-      --warn-border: #fdba74;
-      --warn-text: #9a3412;
-      --border: #e3dfd7;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      padding: 20px;
-    }
-    .page { max-width: 1120px; margin: 0 auto; }
-    header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 16px;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-    h1 { margin: 0; font-size: 22px; }
-    h2 { margin: 0 0 12px 0; font-size: 15px; }
-    .sub { color: var(--muted); font-size: 13px; }
-    .grid {
-      display: grid;
-      grid-template-columns: 1.35fr 1fr;
-      gap: 16px;
-      align-items: start;
-    }
-    @media (max-width: 900px) {
-      .grid { grid-template-columns: 1fr; }
-    }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
-      margin-bottom: 14px;
-    }
-    .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    button {
-      border: none;
-      border-radius: 8px;
-      padding: 9px 14px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button.primary { background: var(--accent); color: #fff; }
-    button.danger { background: var(--danger); color: #fff; }
-    button.secondary { background: #eceae4; color: var(--text); }
-    button.small { padding: 5px 10px; font-size: 12px; }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .status {
-      margin-left: auto;
-      padding: 6px 12px;
-      border-radius: 999px;
-      font-size: 13px;
-      font-weight: 600;
-      background: #eceae4;
-    }
-    .status.Listening { background: #dcfce7; color: #166534; }
-    .status.Thinking { background: #fef3c7; color: #92400e; }
-    .status.Speaking { background: #dbeafe; color: #1e40af; }
-    .error {
-      display: none;
-      background: #fef2f2;
-      color: var(--danger);
-      border: 1px solid #fecaca;
-      border-radius: 8px;
-      padding: 10px 12px;
-      margin-top: 10px;
-      font-size: 13px;
-    }
-    #transcript {
-      min-height: 240px;
-      max-height: 400px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .msg {
-      padding: 10px 12px;
-      border-radius: 10px;
-      font-size: 14px;
-      line-height: 1.4;
-    }
-    .msg.user { background: var(--accent-soft); align-self: flex-end; max-width: 85%; }
-    .msg.assistant { background: #f4f2ed; align-self: flex-start; max-width: 85%; }
-    .meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
-    .interim { font-size: 13px; color: var(--muted); font-style: italic; min-height: 18px; margin-top: 8px; }
-    .field { margin-bottom: 12px; }
-    .field label {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 13px;
-      color: var(--muted);
-      margin-bottom: 5px;
-    }
-    .badge {
-      font-size: 10px;
-      padding: 2px 6px;
-      border-radius: 999px;
-      background: var(--accent-soft);
-      color: var(--accent);
-      font-weight: 600;
-    }
-    select, textarea, input[type="range"] {
-      width: 100%;
-      font-family: inherit;
-      font-size: 13px;
-    }
-    select, textarea {
-      padding: 8px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: #fff;
-      color: var(--text);
-    }
-    .voice-list { display: flex; flex-direction: column; gap: 8px; }
-    .voice-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 8px 10px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      font-size: 13px;
-    }
-    .voice-row label { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text); cursor: pointer; }
-    .voice-row input { width: auto; }
-    .handoff-card {
-      display: none;
-      background: var(--warn-bg);
-      border: 1px solid var(--warn-border);
-      color: var(--warn-text);
-      border-radius: 12px;
-      padding: 14px 16px;
-      margin-bottom: 14px;
-      font-size: 13px;
-      line-height: 1.5;
-    }
-    .handoff-card h2 { color: var(--warn-text); margin-bottom: 6px; }
-    .handoff-grid { display: grid; grid-template-columns: 90px 1fr; gap: 4px 10px; }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12px;
-    }
-    th, td {
-      text-align: left;
-      padding: 6px 6px;
-      border-bottom: 1px solid var(--border);
-      vertical-align: top;
-    }
-    th { color: var(--muted); font-weight: 600; }
-    .pill {
-      display: inline-block;
-      padding: 2px 7px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      background: #eceae4;
-    }
-    .pill.Processing { background: #fef3c7; color: #92400e; }
-    .pill.Cancelled { background: #fee2e2; color: #991b1b; }
-    .pill.Delivered { background: #dcfce7; color: #166534; }
-    .pill.Shipped, .pill.Out { background: #dbeafe; color: #1e40af; }
-    .panel-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-    .panel-header h2 { margin: 0; }
-    .note { font-size: 11px; color: var(--muted); margin-top: 4px; }
-    .stats-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 10px;
-      margin-bottom: 12px;
-    }
-    @media (max-width: 700px) {
-      .stats-grid { grid-template-columns: repeat(2, 1fr); }
-    }
-    .stat-box {
-      background: #f8f6f2;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 12px;
-    }
-    .stat-label { font-size: 11px; color: var(--muted); }
-    .stat-value { font-size: 22px; font-weight: 700; margin-top: 2px; }
-    .pill.RESOLVED { background: #dcfce7; color: #166534; }
-    .pill.ESCALATED { background: #ffedd5; color: #9a3412; }
-    .pill.UNRESOLVED { background: #fee2e2; color: #991b1b; }
-    .history-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
-    .history-item {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 10px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      font-size: 12px;
-      cursor: pointer;
-      background: #fff;
-    }
-    .history-item:hover { background: #f8f6f2; }
-    pre.json-box {
-      background: #1f2421;
-      color: #e6f4ea;
-      border-radius: 8px;
-      padding: 12px;
-      font-size: 11.5px;
-      overflow-x: auto;
-      margin: 8px 0 0 0;
-    }
-    .detail-transcript {
-      max-height: 200px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      margin-top: 8px;
-      font-size: 12px;
-    }
-    .detail-row { padding: 6px 8px; border-radius: 6px; background: #f6f4f0; }
-  </style>
+  <title>Aria — Aura Skincare AI Voice Support</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="page">
-    <header>
-      <div>
-        <h1>Aria — Aura Skincare Voice Agent</h1>
-        <div class="sub">Real-time voice support with live control panel, guardrails & test helper</div>
-      </div>
-    </header>
+  <!-- Sticky Brand Header -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#top" class="brand">
+        <div class="brand-mark">A</div>
+        <div>
+          <h1 class="brand-title">
+            Aura Skincare
+            <span class="brand-tag">Aria AI</span>
+          </h1>
+          <div class="brand-sub">Real-time Voice Support Console</div>
+        </div>
+      </a>
+      <nav class="nav-links" aria-label="Section navigation">
+        <a href="#live-call">Live Call</a>
+        <a href="#control-panel">Voice Panel</a>
+        <a href="#test-helper">Orders</a>
+        <a href="#dashboard">Dashboard</a>
+        <a href="#history">History</a>
+      </nav>
+    </div>
+  </header>
 
-    <div id="storageWarningBanner" class="handoff-card" role="alert">
+  <main id="top" class="page">
+    <!-- Production Storage Warning Banner -->
+    <div id="storageWarningBanner" class="warning-banner" role="alert">
       <strong>Storage Warning:</strong> <span id="storageWarningText"></span>
     </div>
 
-    <div class="grid">
-      <!-- Left column: Call & Transcript + Handoff -->
+    <!-- Primary Workspace -->
+    <div id="live-call" class="grid">
+      <!-- Left Column: Call Hero + Handoff + Transcript + Orders -->
       <div>
-        <div class="card">
-          <div class="controls">
-            <button id="startBtn" class="primary">Start Call</button>
-            <button id="endBtn" class="danger" disabled>End Call</button>
-            <span id="statusPill" class="status Idle">Idle</span>
+        <section class="card card-hero">
+          <div class="call-hero">
+            <div class="agent-identity">
+              <div class="agent-avatar" aria-hidden="true">A</div>
+              <div>
+                <h2 class="agent-name">Speak with Aria</h2>
+                <p class="agent-desc">Order tracking, cancellations &amp; policies in English, Hindi &amp; Hinglish</p>
+              </div>
+            </div>
+            <div class="controls">
+              <span id="statusPill" class="status Idle">Idle</span>
+              <button id="startBtn" class="primary">Start Call</button>
+              <button id="endBtn" class="danger" disabled>End Call</button>
+            </div>
           </div>
           <div id="errorBox" class="error"></div>
-        </div>
+        </section>
 
-        <div id="handoffCard" class="handoff-card">
+        <!-- Simulated Human Handoff Card -->
+        <section id="handoffCard" class="handoff-card" role="status">
           <h2>Human Handoff Requested (Simulated)</h2>
           <div class="handoff-grid">
             <strong>Customer:</strong><span id="hoCustomer">-</span>
@@ -277,56 +70,67 @@
             <strong>Reason:</strong><span id="hoReason">-</span>
             <strong>Summary:</strong><span id="hoSummary">-</span>
           </div>
-        </div>
+        </section>
 
-        <div class="card">
+        <!-- Live Transcript -->
+        <section class="card">
           <div class="panel-header">
             <h2>Live Transcript</h2>
-            <span class="sub">Say "end the call" anytime to hang up</span>
+            <span class="sub">Say &ldquo;end the call&rdquo; anytime to hang up</span>
           </div>
           <div id="transcript"></div>
           <div id="interim" class="interim"></div>
-        </div>
+        </section>
 
-        <div class="card">
+        <!-- Test Helper -->
+        <section id="test-helper" class="card">
           <div class="panel-header">
-            <h2>Test Helper — Sample Orders</h2>
+            <div>
+              <h2>Test Helper &mdash; Sample Orders</h2>
+              <div class="sub">Use these order IDs &amp; phone digits to test Aria</div>
+            </div>
             <button id="resetOrdersBtn" class="secondary small">Reset demo data</button>
           </div>
-          <table>
-            <thead>
-              <tr>
-                <th>Order</th>
-                <th>Customer</th>
-                <th>Phone (4)</th>
-                <th>Item</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody id="ordersBody"></tbody>
-          </table>
-          <div class="note">Updates live after cancellations. Use "Reset demo data" to restore original statuses.</div>
-        </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Order</th>
+                  <th>Customer</th>
+                  <th>Phone (4)</th>
+                  <th>Item</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="ordersBody"></tbody>
+            </table>
+          </div>
+          <div class="note">Updates live after cancellations. Use &ldquo;Reset demo data&rdquo; to restore original statuses.</div>
+        </section>
       </div>
 
-      <!-- Right column: Voice Control Panel -->
-      <div>
-        <div class="card">
+      <!-- Right Column: Sticky Voice Control Panel -->
+      <aside id="control-panel" class="sticky-panel">
+        <section class="card">
           <div class="panel-header">
-            <h2>Voice Control Panel</h2>
+            <div>
+              <h2>Voice Control Panel</h2>
+              <div class="sub">Tune how Aria speaks &amp; behaves</div>
+            </div>
             <button id="resetSettingsBtn" class="secondary small">Reset defaults</button>
           </div>
 
           <div class="field">
-            <label>
+            <label for="speed">
               <span>Speed: <strong id="speedLabel">1.0x</strong></span>
               <span class="badge">Live next reply</span>
             </label>
             <input id="speed" type="range" min="0.7" max="1.3" step="0.1" value="1.0" />
+            <div class="range-scale"><span>0.7x</span><span>1.0x</span><span>1.3x</span></div>
           </div>
 
           <div class="field">
-            <label>
+            <label for="tone">
               <span>Tone</span>
               <span class="badge">Live next reply</span>
             </label>
@@ -346,7 +150,7 @@
           </div>
 
           <div class="field">
-            <label>
+            <label for="language">
               <span>Language</span>
               <span class="badge">Live next reply</span>
             </label>
@@ -359,7 +163,7 @@
           </div>
 
           <div class="field">
-            <label>
+            <label for="replyLength">
               <span>Reply length</span>
               <span class="badge">Live next reply</span>
             </label>
@@ -370,21 +174,26 @@
           </div>
 
           <div class="field">
-            <label>
+            <label for="customInstructions">
               <span>Custom instructions</span>
               <span class="badge">Policy always wins</span>
             </label>
             <textarea id="customInstructions" rows="3" placeholder="e.g. Tell customers about this week's offer, 10% off orders above ₹999."></textarea>
-            <div class="note">Settings are saved in this browser and persist after a refresh.</div>
+            <div class="note">Saved automatically in your browser across page refreshes.</div>
           </div>
-        </div>
-      </div>
+        </section>
+      </aside>
     </div>
 
-    <!-- Manager Dashboard (Section 4 Option A) -->
-    <div class="card">
+    <!-- Analytics & History Section -->
+    <div id="dashboard" class="section-label">Support Operations &amp; Records</div>
+
+    <section class="card">
       <div class="panel-header">
-        <h2>Manager Dashboard</h2>
+        <div>
+          <h2>Manager Dashboard</h2>
+          <div class="sub">Real-time summary from persistent call history</div>
+        </div>
         <button id="refreshCallsBtn" class="secondary small">Refresh</button>
       </div>
       <div class="stats-grid">
@@ -402,37 +211,42 @@
         </div>
         <div class="stat-box">
           <div class="stat-label">Top Reason</div>
-          <div id="statTopReason" class="stat-value" style="font-size:15px;">—</div>
+          <div id="statTopReason" class="stat-value" style="font-size:15px; line-height:1.8;">&mdash;</div>
         </div>
       </div>
-      <div class="note" id="topReasonsLine">Top reasons: —</div>
-    </div>
+      <div class="note" id="topReasonsLine">Top reasons: &mdash;</div>
+    </section>
 
-    <!-- Call History & Selected Call Record -->
-    <div class="grid">
-      <div class="card">
+    <div id="history" class="grid-equal">
+      <section class="card">
         <div class="panel-header">
-          <h2>Call History</h2>
-          <span class="sub">Saved across refresh & closed tabs</span>
+          <div>
+            <h2>Call History</h2>
+            <div class="sub">Persists across refreshes &amp; closed tabs</div>
+          </div>
         </div>
         <div id="callHistoryList" class="history-list">
           <div class="note">No calls recorded yet.</div>
         </div>
-      </div>
+      </section>
 
-      <div class="card">
+      <section class="card">
         <div class="panel-header">
           <h2 id="recordTitle">Call Record</h2>
           <span id="recordTools" class="sub"></span>
         </div>
-        <div id="recordEmpty" class="note">Finish a call or select one from Call History to inspect the structured JSON and timestamped transcript.</div>
+        <div id="recordEmpty" class="note">Finish a call or click any item in Call History to inspect the structured JSON and timestamped transcript.</div>
         <div id="recordContent" style="display:none;">
           <pre id="recordJson" class="json-box"></pre>
           <div id="recordTranscript" class="detail-transcript"></div>
         </div>
-      </div>
+      </section>
     </div>
-  </div>
+  </main>
+
+  <footer>
+    Aura Skincare &bull; Aria AI Voice Support Demo &bull; Powered by Deepgram Nova-3, Gemini / Groq &amp; Sarvam Bulbul v4 Flash
+  </footer>
 
   <script src="/app.js"></script>
 </body>
