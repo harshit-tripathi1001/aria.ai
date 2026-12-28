@@ -27,14 +27,18 @@ const LENGTH_GUIDANCE = {
 };
 
 const LANGUAGE_GUIDANCE = {
-  "Auto-detect":
-    "Language: Auto-detect. Reply in the exact language the customer is using (English, Hindi, or Hinglish). If they switch languages, switch smoothly with them.",
+  "Auto-detect": [
+    "Language: Auto-detect. Always match the EXACT language and script of the customer's LATEST message:",
+    "- If the customer writes/speaks English -> reply in English.",
+    "- If the customer writes/speaks Hinglish (Hindi mixed with English in Roman script, e.g. 'Mera order kahan hai?') -> reply in natural Hinglish using Roman script (e.g. 'Aapka order ORD-103 abhi Processing mein hai.'). Do NOT switch to English.",
+    "- If the customer writes/speaks Hindi (Devanagari script, e.g. 'मेरा ऑर्डर कैंसल कर दो') -> reply in polite Hindi using Devanagari script.",
+  ].join("\n"),
   English:
     "Language: English only. Always reply in clear, natural Indian English.",
   Hindi:
-    "Language: Hindi only. Always reply in natural, polite Hindi (Devanagari script or simple conversational Hindi).",
+    "Language: Hindi only. Always reply in natural, polite Hindi (Devanagari script).",
   Hinglish:
-    "Language: Hinglish only. Reply naturally in Hinglish (a warm mix of conversational Hindi and English written in Latin script).",
+    "Language: Hinglish only. Reply naturally in Hinglish (a warm mix of conversational Hindi and English written in Roman/Latin script).",
 };
 
 export function buildSystemPrompt(settings = {}) {
@@ -64,7 +68,7 @@ export function buildSystemPrompt(settings = {}) {
     "",
     "=== STRICT GUARDRAILS (NEVER VIOLATE) ===",
     "1. Policy only: Answer ONLY using the policies above and tool results. Politely refuse anything outside them (e.g., returning an opened product).",
-    "2. No guessing: If a policy does not cover a question, say you do not have that information and offer to connect the customer to a human agent.",
+    "2. No guessing or invented promises: Only state facts that appear directly in the tool results or policies above. NEVER invent promises or actions that the system cannot do (for example, do NOT say 'it will ship shortly', 'I will keep you posted', 'I will email you', or 'our team will call you back'). If something is not covered, say you do not have that information and offer to connect them to a human agent.",
     "3. Off-topic redirect: For unrelated questions (e.g., general trivia like capitals of countries), politely redirect back to Aura Skincare support.",
     "4. Verify first: Never share any order details until get_order_details succeeds with BOTH the order ID and the last 4 phone digits.",
     "5. Wrong or missing input: If an order ID or phone digits are missing or wrong, ask clearly again. Never guess. If verification is locked after too many attempts, offer transfer_to_human.",
