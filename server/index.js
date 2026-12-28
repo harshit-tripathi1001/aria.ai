@@ -140,59 +140,66 @@ app.post("/api/tts-preview", async (req, res) => {
   }
 });
 
+export function attachWsServer(targetServer, wsPath) {
+  const options = wsPath ? { server: targetServer, path: wsPath } : { server: targetServer };
+  const wss = new WebSocketServer(options);
+
+  wss.on("connection", async (ws) => {
+    await ensureStoresReady();
+    const session = new CallSession(ws);
+
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) {
+        session.handleAudio(data);
+        return;
+      }
+
+      let msg;
+      try {
+        msg = JSON.parse(data.toString());
+      } catch {
+        return;
+      }
+
+      switch (msg.type) {
+        case "start_call":
+          session.start(msg.settings || {});
+          break;
+        case "end_call":
+          session.stop("user_ended");
+          break;
+        case "settings_update":
+          session.updateSettings(msg.settings || {});
+          break;
+        case "barge_in":
+          session.handleBargeIn();
+          break;
+        case "playback_started":
+          session.handlePlaybackStarted({
+            turnId: msg.turnId,
+            isFiller: Boolean(msg.isFiller),
+          });
+          break;
+        case "playback_finished":
+          session.handlePlaybackFinished();
+          break;
+        default:
+          break;
+      }
+    });
+
+    ws.on("close", () => {
+      session.stop("disconnect");
+    });
+  });
+
+  return wss;
+}
+
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: "/ws/call" });
+attachWsServer(server, "/ws/call");
 
-wss.on("connection", async (ws) => {
-  await ensureStoresReady();
-  const session = new CallSession(ws);
-
-  ws.on("message", (data, isBinary) => {
-    if (isBinary) {
-      session.handleAudio(data);
-      return;
-    }
-
-    let msg;
-    try {
-      msg = JSON.parse(data.toString());
-    } catch {
-      return;
-    }
-
-    switch (msg.type) {
-      case "start_call":
-        session.start(msg.settings || {});
-        break;
-      case "end_call":
-        session.stop("user_ended");
-        break;
-      case "settings_update":
-        session.updateSettings(msg.settings || {});
-        break;
-      case "barge_in":
-        session.handleBargeIn();
-        break;
-      case "playback_started":
-        session.handlePlaybackStarted({
-          turnId: msg.turnId,
-          isFiller: Boolean(msg.isFiller),
-        });
-        break;
-      case "playback_finished":
-        session.handlePlaybackFinished();
-        break;
-      default:
-        break;
-    }
-  });
-
-  ws.on("close", () => {
-    session.stop("disconnect");
-  });
-});
-
-// Start HTTP listener locally; Vercel manages listening in Fluid compute runtime
+// Start HTTP listener locally; Vercel invokes api/index.js and api/ws.js
 if (!process.env.VERCEL) {
   ensureStoresReady().finally(() => {
     server.listen(config.port, () => {
