@@ -134,12 +134,17 @@ export function createPostgresCallStore(databaseUrl, PoolClass = pg.Pool) {
 }
 
 let activeStore = createCallRecordStore();
+let storageWarning = null;
 
 /**
  * Initialize the default store on server startup.
- * Uses Neon/Postgres when DATABASE_URL is set; falls back cleanly to local JSON if unset or unreachable.
+ * Uses Neon/Postgres when DATABASE_URL is set; falls back cleanly to local JSON if unset or unreachable,
+ * and exposes a visible warning whenever configured Postgres cannot be reached (especially in production).
  */
 export async function initCallStore() {
+  storageWarning = null;
+  const isProd = process.env.NODE_ENV === "production";
+
   if (config.databaseUrl && !config.databaseUrl.includes("your_database_url")) {
     const pgStore = createPostgresCallStore(config.databaseUrl);
     try {
@@ -148,19 +153,30 @@ export async function initCallStore() {
       console.log("[CallRecords] Using Postgres database for persistent call history.");
       return activeStore;
     } catch (err) {
-      console.warn(
-        `[CallRecords] Postgres unavailable (${err.message}); falling back to local JSON file.`
-      );
+      storageWarning = isProd
+        ? "Database connection failed in production: call history is temporarily saving to ephemeral local storage and may be lost on restart or redeploy."
+        : `Postgres unreachable (${err.message}); using temporary local JSON file fallback.`;
+      console.warn(`[CallRecords] WARNING: ${storageWarning}`);
       await pgStore.close?.().catch(() => {});
     }
   } else {
-    console.log(
-      "[CallRecords] DATABASE_URL not set; using local JSON fallback (server/data/call_history.json)."
-    );
+    if (isProd) {
+      storageWarning =
+        "DATABASE_URL is not configured in production: call history is saving to ephemeral local storage and will be lost on restart or redeploy.";
+      console.warn(`[CallRecords] WARNING: ${storageWarning}`);
+    } else {
+      console.log(
+        "[CallRecords] DATABASE_URL not set; using local JSON fallback (server/data/call_history.json)."
+      );
+    }
   }
   activeStore = createCallRecordStore();
   await activeStore.init();
   return activeStore;
+}
+
+export function getStorageWarning() {
+  return storageWarning;
 }
 
 export const defaultCallStore = {

@@ -13,6 +13,7 @@ import { listOrders, resetOrders } from "./data/orders.js";
 import {
   defaultCallStore,
   initCallStore,
+  getStorageWarning,
   computeDashboardMetrics,
 } from "./data/callRecords.js";
 import { synthesizeSpeech } from "./services/tts.js";
@@ -32,6 +33,7 @@ app.get("/api/health", (_req, res) => {
     llmFallbackProvider: config.llmFallbackProvider,
     ttsModel: config.sarvamTtsModel,
     callStore: defaultCallStore.type,
+    storageWarning: getStorageWarning(),
   });
 });
 
@@ -58,7 +60,12 @@ app.get("/api/calls", async (_req, res) => {
   try {
     const calls = await defaultCallStore.list();
     const metrics = computeDashboardMetrics(calls);
-    res.json({ calls, metrics, storeType: defaultCallStore.type });
+    res.json({
+      calls,
+      metrics,
+      storeType: defaultCallStore.type,
+      storageWarning: getStorageWarning(),
+    });
   } catch (err) {
     res.status(500).json({ error: `Failed to load call history: ${err.message}` });
   }

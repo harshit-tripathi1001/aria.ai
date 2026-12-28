@@ -56,6 +56,8 @@ const recordEmpty = document.getElementById("recordEmpty");
 const recordContent = document.getElementById("recordContent");
 const recordJson = document.getElementById("recordJson");
 const recordTranscript = document.getElementById("recordTranscript");
+const storageWarningBanner = document.getElementById("storageWarningBanner");
+const storageWarningText = document.getElementById("storageWarningText");
 
 let availableVoices = [];
 let currentSettings = loadSavedSettings();
@@ -668,6 +670,12 @@ async function refreshCalls() {
   try {
     const res = await fetch("/api/calls");
     const data = await res.json();
+    if (data.storageWarning) {
+      storageWarningText.textContent = data.storageWarning;
+      storageWarningBanner.style.display = "block";
+    } else {
+      storageWarningBanner.style.display = "none";
+    }
     renderDashboard(data.metrics || {});
     renderCallHistory(data.calls || []);
   } catch {

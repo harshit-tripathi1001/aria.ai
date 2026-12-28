@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: aria-voice-agent
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3001
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_FALLBACK_PROVIDER
+        value: groq
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai/
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: SARVAM_TTS_MODEL
+        value: bulbul:v4-flash
+      - key: SARVAM_DEFAULT_SPEAKER
+        value: ishita_enhi_companion
+      - key: SARVAM_SECONDARY_SPEAKER
+        value: simran_en_customer
+      - key: LLM_TIMEOUT_MS
+        value: 10000
+      - key: TTS_TIMEOUT_MS
+        value: 10000
+      # Secrets — enter these securely in the Render Dashboard (never commit real keys)
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
