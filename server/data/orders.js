@@ -102,7 +102,8 @@ export function verifyAndGetOrder(rawOrderId, rawPhoneLast4) {
       ok: false,
       verified: false,
       isMismatch: false,
-      error: "Both order_id and the last 4 digits of the phone number are required.",
+      missing_fields: true,
+      error: "Both order_id and the last 4 digits of the phone number are required before checking an order.",
     };
   }
 
@@ -110,8 +111,9 @@ export function verifyAndGetOrder(rawOrderId, rawPhoneLast4) {
     return {
       ok: false,
       verified: false,
-      isMismatch: true,
-      error: "Please provide exactly the last 4 digits of the phone number.",
+      isMismatch: false,
+      missing_fields: true,
+      error: "Please provide all 4 last digits of the phone number before checking an order.",
     };
   }
 

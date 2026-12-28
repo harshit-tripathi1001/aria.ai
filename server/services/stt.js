@@ -23,6 +23,10 @@ export function createSttStream({ onInterim, onUtteranceEnd, onError, onOpen, on
     endpointing: "350",
     punctuate: "true",
   });
+  // Bias Nova-3 multilingual detection strictly to Hindi and English
+  // so Indian accents are not misdetected as Telugu or other scripts.
+  params.append("language_hint", "hi");
+  params.append("language_hint", "en");
 
   const url = `wss://api.deepgram.com/v1/listen?${params.toString()}`;
   const ws = new WebSocket(url, {

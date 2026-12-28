@@ -25,7 +25,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "get_order_details",
       description:
-        "Look up an order after collecting BOTH the order ID and the last 4 digits of the customer's phone number. Never share order details unless this returns ok: true.",
+        "Look up an order ONLY AFTER the customer has provided BOTH the order ID and all 4 last digits of their phone number. Do NOT call this tool if either value is missing.",
       parameters: {
         type: "object",
         properties: {
@@ -164,6 +164,10 @@ export function executeTool(name, rawArgs = {}, session = null) {
       if (locked) return locked;
 
       const result = verifyAndGetOrder(args.order_id, args.phone_last4);
+      // Do NOT record a missing-field call as a verification attempt or tool use failure
+      if (result.missing_fields) {
+        return result;
+      }
       if (session && !session.toolsUsed.includes(name)) session.toolsUsed.push(name);
 
       if (result.verified) {

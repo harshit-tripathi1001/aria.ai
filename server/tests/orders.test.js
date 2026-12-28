@@ -55,10 +55,19 @@ describe("Order verification rules", () => {
     assert.equal(res.order, undefined);
   });
 
-  it("rejects missing or invalid phone digit counts without crashing", () => {
-    assert.equal(verifyAndGetOrder("ORD-103", "").ok, false);
-    assert.equal(verifyAndGetOrder("ORD-103", "11").ok, false);
-    assert.equal(verifyAndGetOrder("", "1177").ok, false);
+  it("rejects missing or partial phone digits without crashing or counting as a failed attempt", () => {
+    const session = createToolSession();
+    const r1 = executeTool("get_order_details", { order_id: "ORD-103", phone_last4: "" }, session);
+    const r2 = executeTool("get_order_details", { order_id: "ORD-103", phone_last4: "11" }, session);
+    const r3 = executeTool("get_order_details", { order_id: "", phone_last4: "1177" }, session);
+
+    assert.equal(r1.ok, false);
+    assert.equal(r1.missing_fields, true);
+    assert.equal(r2.ok, false);
+    assert.equal(r2.missing_fields, true);
+    assert.equal(r3.ok, false);
+    assert.equal(r3.missing_fields, true);
+    assert.equal(session.failedVerificationAttempts, 0);
   });
 });
 

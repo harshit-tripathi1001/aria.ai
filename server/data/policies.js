@@ -9,7 +9,7 @@ export const POLICIES = [
   {
     id: "shipping",
     title: "Shipping",
-    rule: "Free on orders of ₹499 and above. Below ₹499, shipping is ₹50. Delivery takes 3–5 business days.",
+    rule: "Free on orders of ₹499 and above. Below ₹499, shipping is ₹50. Delivery takes 3–5 business days (this is delivery time, not shipping time).",
   },
   {
     id: "returns",
