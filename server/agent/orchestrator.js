@@ -1,10 +1,10 @@
 /**
  * Agent orchestrator: runs one customer turn through the LLM + tool-calling loop.
  *
- * - Rebuilds the system prompt fresh on every turn (so live Tone / Language /
- *   Reply length / Custom instructions apply starting from the very next reply).
- * - Updates session.turnIndex and session.lastUserMessage so tools enforce
- *   true two-turn cancellation confirmation in code.
+ * - Rebuilds the system prompt fresh on every turn (live settings apply next reply).
+ * - Trims history safely to keep token usage low without splitting tool_calls/tool pairs.
+ * - Updates session.turnIndex and session.lastUserMessage for code-enforced
+ *   two-turn cancellation confirmation.
  */
 
 import { buildSystemPrompt } from "./prompt.js";
@@ -12,15 +12,23 @@ import { createChatCompletion } from "./llm.js";
 import { TOOL_DEFINITIONS, executeTool } from "./tools.js";
 
 const MAX_TOOL_ROUNDS = 4;
+const MAX_HISTORY_MESSAGES = 12;
+
+/**
+ * Trim oldest messages while ensuring we never leave an orphaned `tool` message
+ * or break an `assistant(tool_calls)` -> `tool` sequence.
+ */
+function trimHistory(history) {
+  if (history.length <= MAX_HISTORY_MESSAGES) return history;
+  let start = history.length - MAX_HISTORY_MESSAGES;
+  while (start < history.length && history[start].role !== "user") {
+    start++;
+  }
+  return history.slice(start);
+}
 
 /**
  * Run one conversation turn.
- *
- * @param {Array<object>} history   Conversation history WITHOUT the system prompt.
- * @param {string} userText         Latest customer utterance.
- * @param {object} settings         Live voice panel settings.
- * @param {object} session          Per-call tool session state (`createToolSession()`).
- * @param {AbortSignal} [signal]    Optional abort signal for barge-in cancellation.
  */
 export async function runAgentTurn({
   history,
@@ -31,13 +39,13 @@ export async function runAgentTurn({
 }) {
   const startedAt = Date.now();
 
-  // Advance turn counter and store actual user message for code-level checks
   session.turnIndex = (session.turnIndex || 0) + 1;
   session.lastUserMessage = String(userText || "").trim();
 
   history.push({ role: "user", content: session.lastUserMessage });
 
   const toolEvents = [];
+  const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
   let lastProvider = null;
   let lastModel = null;
   let usedFallback = false;
@@ -45,7 +53,8 @@ export async function runAgentTurn({
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     const systemPrompt = buildSystemPrompt(settings);
-    const messages = [{ role: "system", content: systemPrompt }, ...history];
+    const trimmed = trimHistory(history);
+    const messages = [{ role: "system", content: systemPrompt }, ...trimmed];
 
     const completion = await createChatCompletion({
       messages,
@@ -58,6 +67,11 @@ export async function runAgentTurn({
     if (completion.usedFallback) {
       usedFallback = true;
       fallbackReason = completion.fallbackReason;
+    }
+    if (completion.usage) {
+      totalUsage.promptTokens += completion.usage.promptTokens;
+      totalUsage.completionTokens += completion.usage.completionTokens;
+      totalUsage.totalTokens += completion.usage.totalTokens;
     }
 
     const assistantMsg = completion.message;
@@ -73,18 +87,17 @@ export async function runAgentTurn({
         model: lastModel,
         usedFallback,
         fallbackReason,
+        usage: totalUsage,
         toolEvents,
       };
     }
 
-    // Preserve assistant tool_calls message exactly as required by OpenAI / Gemini APIs
     history.push({
       role: "assistant",
       content: assistantMsg.content || "",
       tool_calls: toolCalls,
     });
 
-    // Execute tool calls strictly in order and match tool_call_id exactly
     for (const tc of toolCalls) {
       const name = tc?.function?.name || "";
       const rawArgs = tc?.function?.arguments || "{}";
@@ -116,6 +129,7 @@ export async function runAgentTurn({
     model: lastModel,
     usedFallback,
     fallbackReason,
+    usage: totalUsage,
     toolEvents,
   };
 }

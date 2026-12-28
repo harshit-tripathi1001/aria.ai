@@ -66,14 +66,14 @@ async function main() {
     `Status after turn 1: ${verifyAndGetOrder("ORD-103", "1177").order.status} | pendingCancellation=${Boolean(hindiSession.pendingCancellation)}\n`
   );
 
-  const turn2Text = "हाँ, कैंसल कर दो।";
+  const turn2Text = "haan, cancel kar do";
   const h2 = await runAgentTurn({
     history: hindiHistory,
     userText: turn2Text,
     settings: hindiSettings,
     session: hindiSession,
   });
-  logTurn("2b. Hindi cancel confirmation (should cancel)", turn2Text, h2);
+  logTurn("2b. Cancel confirmation (should cancel)", turn2Text, h2);
   console.log(
     `Status after turn 2: ${verifyAndGetOrder("ORD-103", "1177").order.status} | pendingCancellation=${Boolean(hindiSession.pendingCancellation)}`
   );

@@ -115,16 +115,27 @@ async function callSingleProvider(providerCfg, messages, tools, signal) {
     );
   }
 
+  const usage = {
+    promptTokens: data?.usage?.prompt_tokens ?? 0,
+    completionTokens: data?.usage?.completion_tokens ?? 0,
+    totalTokens: data?.usage?.total_tokens ?? 0,
+  };
+
+  console.log(
+    `[LLM] ${providerCfg.name}/${providerCfg.model} | prompt=${usage.promptTokens} completion=${usage.completionTokens} total=${usage.totalTokens}`
+  );
+
   return {
     message: choice.message,
     provider: providerCfg.name,
     model: providerCfg.model,
+    usage,
   };
 }
 
 /**
- * Call the configured primary LLM provider; on rate limit (HTTP 429) or missing
- * primary key, automatically fall back to LLM_FALLBACK_PROVIDER if configured.
+ * Call the configured primary LLM provider; on rate limit (HTTP 429),
+ * automatically fall back to LLM_FALLBACK_PROVIDER if configured.
  */
 export async function createChatCompletion({ messages, tools = [], signal } = {}) {
   const primaryName = config.llmProvider;

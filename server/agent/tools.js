@@ -261,7 +261,7 @@ export function executeTool(name, rawArgs = {}, session = null) {
           pending_cancellation: true,
           order_id: order.order_id,
           item: order.item,
-          error: `Cancellation marked as PENDING for ${order.order_id} (${order.item}). Repeat the order ID and item to the customer and ask for a clear yes before calling cancel_order again on the next turn.`,
+          instruction: `Do NOT say the order is marked, pending, or cancelled. Only repeat order ${order.order_id} (${order.item}) and ask the customer for a clear yes to cancel it.`,
         };
       }
 
