@@ -60,4 +60,7 @@ export const config = {
   // Silence handling (milliseconds)
   silenceCheckInMs: 8000,
   silenceEndCallMs: 8000,
+
+  // Optional hosted Postgres URL (Neon). Falls back to local JSON file if empty.
+  databaseUrl: process.env.DATABASE_URL || "",
 };

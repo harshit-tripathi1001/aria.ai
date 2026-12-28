@@ -144,11 +144,42 @@ describe("Call records & fallback", () => {
       session.stop("disconnect"); // duplicate call must be ignored
       await sleep(25);
 
-      const calls = store.list();
+      const calls = await store.list();
       assert.equal(calls.length, 1);
       assert.equal(calls[0].end_reason, "disconnect");
       assert.equal(calls[0].call_id, "CALL-0001");
       assert.ok(calls[0].transcript.length >= 1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("survives a simulated server restart and continues call_id sequence", async () => {
+    const { tmpFile, store, cleanup } = createTempStore();
+    try {
+      const id1 = await store.nextCallId();
+      await store.save({
+        call_id: id1,
+        customer_intent: "ORDER_STATUS",
+        order_id: "ORD-103",
+        customer_verified: true,
+        resolution_status: "RESOLVED",
+        tools_used: ["get_order_details"],
+        handed_off_to_human: false,
+        language: "Hinglish",
+        customer_sentiment: "NEUTRAL",
+        voice_settings: { speed: 1.0, tone: "Friendly", reply_length: "Short" },
+        call_summary: "Checked ORD-103.",
+        transcript: [],
+      });
+
+      // Simulate server restart: create a brand-new store instance reading the same file
+      const restartedStore = createCallRecordStore(tmpFile);
+      await restartedStore.init();
+      const loaded = await restartedStore.list();
+      assert.equal(loaded.length, 1);
+      assert.equal(loaded[0].call_id, "CALL-0001");
+      assert.equal(await restartedStore.nextCallId(), "CALL-0002");
     } finally {
       cleanup();
     }

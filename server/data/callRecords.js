@@ -1,11 +1,18 @@
 /**
  * Call Record persistence, summary generation (with deterministic fallback),
  * and Manager Dashboard aggregation (Assignment Feature 5 & Section 4 Option A).
+ *
+ * Storage strategy:
+ *  - If DATABASE_URL is set (e.g. Neon Serverless Postgres on Render), uses Postgres
+ *    so call history survives Render's ephemeral filesystem and redeploys.
+ *  - Otherwise (local dev without a DB), falls back to server/data/call_history.json.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import pg from "pg";
+import { config } from "../config.js";
 import { createChatCompletion } from "../agent/llm.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +37,7 @@ function writeHistoryFile(filePath, records) {
   }
 }
 
+/** Local JSON file store (used for development fallback when DATABASE_URL is empty). */
 export function createCallRecordStore(filePath = DEFAULT_HISTORY_PATH) {
   let records = readHistoryFile(filePath);
   let seq = records.reduce((max, r) => {
@@ -38,26 +46,133 @@ export function createCallRecordStore(filePath = DEFAULT_HISTORY_PATH) {
   }, 0);
 
   return {
-    nextCallId() {
+    type: "json-file",
+    async init() {
+      records = readHistoryFile(filePath);
+      seq = records.reduce((max, r) => {
+        const m = String(r.call_id || "").match(/(\d+)$/);
+        return m ? Math.max(max, Number(m[1])) : max;
+      }, 0);
+    },
+    async nextCallId() {
       seq += 1;
       return `CALL-${String(seq).padStart(4, "0")}`;
     },
-    save(record) {
+    async save(record) {
       records.unshift(record);
       writeHistoryFile(filePath, records);
       return record;
     },
-    list() {
+    async list() {
       return structuredClone(records);
     },
-    get(callId) {
+    async get(callId) {
       const found = records.find((r) => r.call_id === callId);
       return found ? structuredClone(found) : null;
     },
   };
 }
 
-export const defaultCallStore = createCallRecordStore();
+/** Hosted Postgres store (Neon Serverless Postgres / any standard DATABASE_URL). */
+export function createPostgresCallStore(databaseUrl, PoolClass = pg.Pool) {
+  const pool = new PoolClass({
+    connectionString: databaseUrl,
+    ssl: databaseUrl.includes("localhost") || databaseUrl.includes("127.0.0.1")
+      ? false
+      : { rejectUnauthorized: false },
+  });
+
+  return {
+    type: "postgres",
+    async init() {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS call_records (
+          id SERIAL PRIMARY KEY,
+          call_id TEXT UNIQUE NOT NULL,
+          ended_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          data JSONB NOT NULL
+        );
+      `);
+    },
+    async nextCallId() {
+      const res = await pool.query(`
+        SELECT COALESCE(MAX(NULLIF(regexp_replace(call_id, '[^0-9]', '', 'g'), '')::int), 0) + 1 AS next_num
+        FROM call_records;
+      `);
+      const nextNum = Number(res.rows[0]?.next_num || 1);
+      return `CALL-${String(nextNum).padStart(4, "0")}`;
+    },
+    async save(record) {
+      await pool.query(
+        `
+        INSERT INTO call_records (call_id, ended_at, data)
+        VALUES ($1, $2, $3::jsonb)
+        ON CONFLICT (call_id) DO UPDATE
+        SET ended_at = EXCLUDED.ended_at, data = EXCLUDED.data;
+        `,
+        [record.call_id, record.ended_at || new Date().toISOString(), JSON.stringify(record)]
+      );
+      return record;
+    },
+    async list() {
+      const res = await pool.query(
+        `SELECT data FROM call_records ORDER BY ended_at DESC, id DESC LIMIT 200;`
+      );
+      return res.rows.map((row) => row.data);
+    },
+    async get(callId) {
+      const res = await pool.query(
+        `SELECT data FROM call_records WHERE call_id = $1 LIMIT 1;`,
+        [callId]
+      );
+      return res.rows[0]?.data || null;
+    },
+    async close() {
+      await pool.end();
+    },
+  };
+}
+
+let activeStore = createCallRecordStore();
+
+/**
+ * Initialize the default store on server startup.
+ * Uses Neon/Postgres when DATABASE_URL is set; falls back cleanly to local JSON if unset or unreachable.
+ */
+export async function initCallStore() {
+  if (config.databaseUrl && !config.databaseUrl.includes("your_database_url")) {
+    const pgStore = createPostgresCallStore(config.databaseUrl);
+    try {
+      await pgStore.init();
+      activeStore = pgStore;
+      console.log("[CallRecords] Using Postgres database for persistent call history.");
+      return activeStore;
+    } catch (err) {
+      console.warn(
+        `[CallRecords] Postgres unavailable (${err.message}); falling back to local JSON file.`
+      );
+      await pgStore.close?.().catch(() => {});
+    }
+  } else {
+    console.log(
+      "[CallRecords] DATABASE_URL not set; using local JSON fallback (server/data/call_history.json)."
+    );
+  }
+  activeStore = createCallRecordStore();
+  await activeStore.init();
+  return activeStore;
+}
+
+export const defaultCallStore = {
+  get type() {
+    return activeStore.type;
+  },
+  init: () => activeStore.init(),
+  nextCallId: () => activeStore.nextCallId(),
+  save: (record) => activeStore.save(record),
+  list: () => activeStore.list(),
+  get: (callId) => activeStore.get(callId),
+};
 
 function inferIntent(toolsUsed = [], transcript = []) {
   const userText = transcript
@@ -103,18 +218,15 @@ function inferLanguage(transcript = [], settingLanguage = "Auto-detect") {
   return "English";
 }
 
-function inferResolutionStatus({ handedOffToHuman, endReason, toolsUsed, transcript }) {
+function inferResolutionStatus({ handedOffToHuman, endReason, transcript }) {
   if (handedOffToHuman) return "ESCALATED";
   if (endReason === "silence_timeout") return "UNRESOLVED";
   const hasUserTurn = transcript.some((t) => t.role === "user");
   if (!hasUserTurn) return "UNRESOLVED";
-  if (toolsUsed.length > 0) return "RESOLVED";
   return "RESOLVED";
 }
 
-/**
- * Deterministic fallback record — ALWAYS succeeds even when the LLM summary fails.
- */
+/** Deterministic fallback record — ALWAYS succeeds even when the summary LLM fails. */
 export function buildFallbackRecord(sessionData, callId) {
   const {
     transcript = [],
@@ -133,7 +245,6 @@ export function buildFallbackRecord(sessionData, callId) {
   const resolutionStatus = inferResolutionStatus({
     handedOffToHuman,
     endReason,
-    toolsUsed,
     transcript,
   });
   const language = inferLanguage(transcript, settings.language);
@@ -166,7 +277,6 @@ export function buildFallbackRecord(sessionData, callId) {
       reply_length: settings.replyLength || "Short",
     },
     call_summary: summary,
-    // Extra metadata required by Feature 5 UI
     started_at: startedAt,
     ended_at: endedAt,
     end_reason: endReason,
@@ -177,7 +287,7 @@ export function buildFallbackRecord(sessionData, callId) {
 
 /**
  * Generate a structured call record matching the assignment JSON example.
- * If the summary LLM call fails for ANY reason, returns the deterministic fallback record.
+ * Falls back cleanly to `buildFallbackRecord()` if the summary LLM call fails.
  */
 export async function generateCallRecord(
   sessionData,
@@ -226,9 +336,7 @@ export async function generateCallRecord(
   }
 }
 
-/**
- * Compute Manager Dashboard metrics from saved call records (Section 4 Option A).
- */
+/** Compute Manager Dashboard metrics from saved call records (Section 4 Option A). */
 export function computeDashboardMetrics(records = []) {
   const totalCalls = records.length;
   const resolvedCount = records.filter((r) => r.resolution_status === "RESOLVED").length;

@@ -219,7 +219,11 @@ export class CallSession {
   start(initialSettings = {}) {
     if (this.active) return;
     this.active = true;
-    this.callId = this.callStore.nextCallId();
+    this.callId = null;
+    this.callIdPromise = Promise.resolve(this.callStore.nextCallId()).then((id) => {
+      this.callId = id;
+      return id;
+    });
     this.startedAt = new Date().toISOString();
     this.transcript = [];
     this.recordSaved = false;
@@ -534,8 +538,11 @@ export class CallSession {
   }
 
   async saveCallRecord(reason) {
-    if (this.recordSaved || !this.callId) return null;
+    if (this.recordSaved) return null;
     this.recordSaved = true;
+
+    const callId = this.callId || (this.callIdPromise ? await this.callIdPromise : null);
+    if (!callId) return null;
 
     const record = await generateCallRecord(
       {
@@ -551,12 +558,12 @@ export class CallSession {
         endedAt: new Date().toISOString(),
       },
       {
-        callId: this.callId,
+        callId,
         ...(this.summaryLlmFn ? { llmFn: this.summaryLlmFn } : {}),
       }
     );
 
-    this.callStore.save(record);
+    await this.callStore.save(record);
     this.send({ type: "call_record", record });
     return record;
   }

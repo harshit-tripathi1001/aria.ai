@@ -10,7 +10,11 @@ import express from "express";
 import { WebSocketServer } from "ws";
 import { config } from "./config.js";
 import { listOrders, resetOrders } from "./data/orders.js";
-import { defaultCallStore, computeDashboardMetrics } from "./data/callRecords.js";
+import {
+  defaultCallStore,
+  initCallStore,
+  computeDashboardMetrics,
+} from "./data/callRecords.js";
 import { synthesizeSpeech } from "./services/tts.js";
 import { CallSession } from "./callSession.js";
 
@@ -27,6 +31,7 @@ app.get("/api/health", (_req, res) => {
     llmProvider: config.llmProvider,
     llmFallbackProvider: config.llmFallbackProvider,
     ttsModel: config.sarvamTtsModel,
+    callStore: defaultCallStore.type,
   });
 });
 
@@ -49,19 +54,27 @@ app.post("/api/reset", (_req, res) => {
   res.json({ orders: resetOrders() });
 });
 
-app.get("/api/calls", (_req, res) => {
-  const calls = defaultCallStore.list();
-  const metrics = computeDashboardMetrics(calls);
-  res.json({ calls, metrics });
+app.get("/api/calls", async (_req, res) => {
+  try {
+    const calls = await defaultCallStore.list();
+    const metrics = computeDashboardMetrics(calls);
+    res.json({ calls, metrics, storeType: defaultCallStore.type });
+  } catch (err) {
+    res.status(500).json({ error: `Failed to load call history: ${err.message}` });
+  }
 });
 
-app.get("/api/calls/:id", (req, res) => {
-  const call = defaultCallStore.get(req.params.id);
-  if (!call) {
-    res.status(404).json({ error: "Call record not found." });
-    return;
+app.get("/api/calls/:id", async (req, res) => {
+  try {
+    const call = await defaultCallStore.get(req.params.id);
+    if (!call) {
+      res.status(404).json({ error: "Call record not found." });
+      return;
+    }
+    res.json({ call });
+  } catch (err) {
+    res.status(500).json({ error: `Failed to load call record: ${err.message}` });
   }
-  res.json({ call });
 });
 
 app.post("/api/tts-preview", async (req, res) => {
@@ -133,9 +146,11 @@ wss.on("connection", (ws) => {
   });
 });
 
-server.listen(config.port, () => {
-  console.log(`Aria server listening on http://localhost:${config.port}`);
-  console.log(
-    `LLM primary=${config.llmProvider} | fallback=${config.llmFallbackProvider || "none"} | TTS=${config.sarvamTtsModel}`
-  );
+initCallStore().finally(() => {
+  server.listen(config.port, () => {
+    console.log(`Aria server listening on http://localhost:${config.port}`);
+    console.log(
+      `LLM primary=${config.llmProvider} | fallback=${config.llmFallbackProvider || "none"} | TTS=${config.sarvamTtsModel} | store=${defaultCallStore.type}`
+    );
+  });
 });
