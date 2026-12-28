@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aria — Aura Skincare AI Voice Support</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Sticky Brand Header -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#top" class="brand">
+        <div class="brand-mark">A</div>
+        <div>
+          <h1 class="brand-title">
+            Aura Skincare
+            <span class="brand-tag">Aria AI</span>
+          </h1>
+          <div class="brand-sub">Real-time Voice Support Console</div>
+        </div>
+      </a>
+      <nav class="nav-links" aria-label="Section navigation">
+        <a href="#live-call">Live Call</a>
+        <a href="#control-panel">Voice Panel</a>
+        <a href="#test-helper">Orders</a>
+        <a href="#dashboard">Dashboard</a>
+        <a href="#history">History</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="page">
+    <!-- Production Storage Warning Banner -->
+    <div id="storageWarningBanner" class="warning-banner" role="alert">
+      <strong>Storage Warning:</strong> <span id="storageWarningText"></span>
+    </div>
+
+    <!-- Primary Workspace -->
+    <div id="live-call" class="grid">
+      <!-- Left Column: Call Hero + Handoff + Transcript + Orders -->
+      <div>
+        <section class="card card-hero">
+          <div class="call-hero">
+            <div class="agent-identity">
+              <div class="agent-avatar" aria-hidden="true">A</div>
+              <div>
+                <h2 class="agent-name">Speak with Aria</h2>
+                <p class="agent-desc">Order tracking, cancellations &amp; policies in English, Hindi &amp; Hinglish</p>
+              </div>
+            </div>
+            <div class="controls">
+              <span id="statusPill" class="status Idle">Idle</span>
+              <button id="startBtn" class="primary">Start Call</button>
+              <button id="endBtn" class="danger" disabled>End Call</button>
+            </div>
+          </div>
+          <div id="errorBox" class="error"></div>
+        </section>
+
+        <!-- Simulated Human Handoff Card -->
+        <section id="handoffCard" class="handoff-card" role="status">
+          <h2>Human Handoff Requested (Simulated)</h2>
+          <div class="handoff-grid">
+            <strong>Customer:</strong><span id="hoCustomer">-</span>
+            <strong>Order:</strong><span id="hoOrder">-</span>
+            <strong>Reason:</strong><span id="hoReason">-</span>
+            <strong>Summary:</strong><span id="hoSummary">-</span>
+          </div>
+        </section>
+
+        <!-- Live Transcript -->
+        <section class="card">
+          <div class="panel-header">
+            <h2>Live Transcript</h2>
+            <span class="sub">Say &ldquo;end the call&rdquo; anytime to hang up</span>
+          </div>
+          <div id="transcript"></div>
+          <div id="interim" class="interim"></div>
+        </section>
+
+        <!-- Test Helper -->
+        <section id="test-helper" class="card">
+          <div class="panel-header">
+            <div>
+              <h2>Test Helper &mdash; Sample Orders</h2>
+              <div class="sub">Use these order IDs &amp; phone digits to test Aria</div>
+            </div>
+            <button id="resetOrdersBtn" class="secondary small">Reset demo data</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Order</th>
+                  <th>Customer</th>
+                  <th>Phone (4)</th>
+                  <th>Item</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="ordersBody"></tbody>
+            </table>
+          </div>
+          <div class="note">Updates live after cancellations. Use &ldquo;Reset demo data&rdquo; to restore original statuses.</div>
+        </section>
+      </div>
+
+      <!-- Right Column: Sticky Voice Control Panel -->
+      <aside id="control-panel" class="sticky-panel">
+        <section class="card">
+          <div class="panel-header">
+            <div>
+              <h2>Voice Control Panel</h2>
+              <div class="sub">Tune how Aria speaks &amp; behaves</div>
+            </div>
+            <button id="resetSettingsBtn" class="secondary small">Reset defaults</button>
+          </div>
+
+          <div class="field">
+            <label for="speed">
+              <span>Speed: <strong id="speedLabel">1.0x</strong></span>
+              <span class="badge">Live next reply</span>
+            </label>
+            <input id="speed" type="range" min="0.7" max="1.3" step="0.1" value="1.0" />
+            <div class="range-scale"><span>0.7x</span><span>1.0x</span><span>1.3x</span></div>
+          </div>
+
+          <div class="field">
+            <label for="tone">
+              <span>Tone</span>
+              <span class="badge">Live next reply</span>
+            </label>
+            <select id="tone">
+              <option value="Friendly">Friendly</option>
+              <option value="Formal">Formal</option>
+              <option value="Empathetic">Empathetic</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>
+              <span>Voice</span>
+              <span class="badge">Live next reply</span>
+            </label>
+            <div id="voiceList" class="voice-list"></div>
+          </div>
+
+          <div class="field">
+            <label for="language">
+              <span>Language</span>
+              <span class="badge">Live next reply</span>
+            </label>
+            <select id="language">
+              <option value="Auto-detect">Auto-detect</option>
+              <option value="English">English</option>
+              <option value="Hindi">Hindi</option>
+              <option value="Hinglish">Hinglish</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="replyLength">
+              <span>Reply length</span>
+              <span class="badge">Live next reply</span>
+            </label>
+            <select id="replyLength">
+              <option value="Short">Short</option>
+              <option value="Detailed">Detailed</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="customInstructions">
+              <span>Custom instructions</span>
+              <span class="badge">Policy always wins</span>
+            </label>
+            <textarea id="customInstructions" rows="3" placeholder="e.g. Tell customers about this week's offer, 10% off orders above ₹999."></textarea>
+            <div class="note">Saved automatically in your browser across page refreshes.</div>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <!-- Analytics & History Section -->
+    <div id="dashboard" class="section-label">Support Operations &amp; Records</div>
+
+    <section class="card">
+      <div class="panel-header">
+        <div>
+          <h2>Manager Dashboard</h2>
+          <div class="sub">Real-time summary from persistent call history</div>
+        </div>
+        <button id="refreshCallsBtn" class="secondary small">Refresh</button>
+      </div>
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-label">Calls Handled</div>
+          <div id="statTotal" class="stat-value">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Share Resolved</div>
+          <div id="statResolved" class="stat-value">0%</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Follow-Ups Needed</div>
+          <div id="statFollowUps" class="stat-value">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Top Reason</div>
+          <div id="statTopReason" class="stat-value" style="font-size:15px; line-height:1.8;">&mdash;</div>
+        </div>
+      </div>
+      <div class="note" id="topReasonsLine">Top reasons: &mdash;</div>
+    </section>
+
+    <div id="history" class="grid-equal">
+      <section class="card">
+        <div class="panel-header">
+          <div>
+            <h2>Call History</h2>
+            <div class="sub">Persists across refreshes &amp; closed tabs</div>
+          </div>
+        </div>
+        <div id="callHistoryList" class="history-list">
+          <div class="note">No calls recorded yet.</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="panel-header">
+          <h2 id="recordTitle">Call Record</h2>
+          <span id="recordTools" class="sub"></span>
+        </div>
+        <div id="recordEmpty" class="note">Finish a call or click any item in Call History to inspect the structured JSON and timestamped transcript.</div>
+        <div id="recordContent" style="display:none;">
+          <pre id="recordJson" class="json-box"></pre>
+          <div id="recordTranscript" class="detail-transcript"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    Aura Skincare &bull; Aria AI Voice Support Demo &bull; Powered by Deepgram Nova-3, Gemini / Groq &amp; Sarvam Bulbul v4 Flash
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
