@@ -29,6 +29,8 @@ let inCall = false;
 let playbackQueue = [];
 let isPlaying = false;
 let currentAudioEl = null;
+let audioDoneForTurn = false;
+let activeAudioTurnId = null;
 
 // Barge-in noise threshold (RMS amplitude; tune higher if room is noisy)
 const BARGE_IN_RMS_THRESHOLD = 0.055;
@@ -88,8 +90,21 @@ function addMessage(role, text, metaText = "") {
 
 const msgByTurn = new Map();
 
+function maybeNotifyPlaybackFinished() {
+  if (audioDoneForTurn && !isPlaying && playbackQueue.length === 0) {
+    audioDoneForTurn = false;
+    const finishedTurnId = activeAudioTurnId;
+    activeAudioTurnId = null;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "playback_finished", turnId: finishedTurnId }));
+    }
+  }
+}
+
 function stopAllAudio() {
   playbackQueue = [];
+  audioDoneForTurn = false;
+  activeAudioTurnId = null;
   if (currentAudioEl) {
     try {
       currentAudioEl.pause();
@@ -103,9 +118,13 @@ function stopAllAudio() {
 }
 
 async function playNextAudio() {
-  if (isPlaying || playbackQueue.length === 0) return;
+  if (isPlaying || playbackQueue.length === 0) {
+    maybeNotifyPlaybackFinished();
+    return;
+  }
   isPlaying = true;
   const item = playbackQueue.shift();
+  activeAudioTurnId = item.turnId || activeAudioTurnId;
 
   const url = `data:${item.mimeType};base64,${item.audioBase64}`;
   const audio = new Audio(url);
@@ -141,6 +160,7 @@ async function playNextAudio() {
     showError(`Audio playback blocked: ${err.message}`);
     currentAudioEl = null;
     isPlaying = false;
+    playNextAudio();
   }
 }
 
@@ -284,8 +304,18 @@ async function startCall() {
         break;
       }
       case "audio":
+        if (msg.turnId && msg.turnId !== activeAudioTurnId) {
+          activeAudioTurnId = msg.turnId;
+          audioDoneForTurn = false;
+        }
         playbackQueue.push(msg);
         playNextAudio();
+        break;
+      case "audio_done":
+        if (!activeAudioTurnId || msg.turnId === activeAudioTurnId) {
+          audioDoneForTurn = true;
+          maybeNotifyPlaybackFinished();
+        }
         break;
       case "stop_audio":
         stopAllAudio();

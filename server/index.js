@@ -93,6 +93,9 @@ wss.on("connection", (ws) => {
           isFiller: Boolean(msg.isFiller),
         });
         break;
+      case "playback_finished":
+        session.handlePlaybackFinished();
+        break;
       default:
         break;
     }

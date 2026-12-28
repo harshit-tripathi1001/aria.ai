@@ -5,7 +5,7 @@
  *  - Full stage latency logging (end of speech -> transcript -> first token -> first audio -> playback)
  *  - Neutral filler speech during tool calls (reports BOTH time-to-filler and time-to-answer)
  *  - Instant barge-in cancellation via AbortController
- *  - Two-stage silence timer (check in once, then politely end call)
+ *  - Two-stage silence timer that ONLY starts after browser sends `playback_finished`
  */
 
 import { config } from "./config.js";
@@ -15,7 +15,7 @@ import { createSttStream } from "./services/stt.js";
 import { synthesizeSpeech } from "./services/tts.js";
 
 export class CallSession {
-  constructor(ws) {
+  constructor(ws, options = {}) {
     this.ws = ws;
     this.active = false;
     this.stt = null;
@@ -30,13 +30,22 @@ export class CallSession {
       customInstructions: "",
     };
 
+    // Injectable dependencies / timings for unit testing
+    this.silenceCheckInMs = options.silenceCheckInMs ?? config.silenceCheckInMs;
+    this.silenceEndCallMs = options.silenceEndCallMs ?? config.silenceEndCallMs;
+    this.ttsFn = options.ttsFn ?? synthesizeSpeech;
+    this.sttFactory = options.sttFactory ?? createSttStream;
+
     this.turnSeq = 0;
     this.activeAbort = null;
     this.currentMetrics = new Map();
     this.ttsChain = Promise.resolve();
-    this.isSpeaking = false;
 
-    // Silence handling state
+    // Playback & silence timer state
+    this.isThinking = false;
+    this.isSpeaking = false;
+    this.awaitingPlaybackFinish = false;
+    this.pendingEndAfterPlayback = false;
     this.silenceTimer = null;
     this.silenceStage = 0; // 0 = waiting for check-in, 1 = checked in once, waiting to end
   }
@@ -58,15 +67,29 @@ export class CallSession {
     }
   }
 
+  /**
+   * Arm the silence countdown ONLY when the call is active, Aria is neither
+   * thinking nor speaking, and the browser is not still playing audio.
+   */
   armSilenceTimer() {
     this.clearSilenceTimer();
-    if (!this.active) return;
+    if (!this.active || this.isThinking || this.isSpeaking || this.awaitingPlaybackFinish) {
+      return;
+    }
 
     const delay =
-      this.silenceStage === 0 ? config.silenceCheckInMs : config.silenceEndCallMs;
+      this.silenceStage === 0 ? this.silenceCheckInMs : this.silenceEndCallMs;
 
     this.silenceTimer = setTimeout(async () => {
-      if (!this.active || this.isSpeaking || this.activeAbort) return;
+      if (
+        !this.active ||
+        this.isThinking ||
+        this.isSpeaking ||
+        this.awaitingPlaybackFinish ||
+        this.activeAbort
+      ) {
+        return;
+      }
 
       if (this.silenceStage === 0) {
         this.silenceStage = 1;
@@ -77,7 +100,7 @@ export class CallSession {
               ? "Kya aap abhi bhi call par hain? Main aapki kaise help kar sakti hoon?"
               : "Are you still there? How can I help you with your order?";
         await this.speakSystemMessage(checkIn, false);
-        this.armSilenceTimer();
+        // Do NOT re-arm here; wait for browser `playback_finished` of the check-in audio.
       } else {
         const goodbye =
           this.settings.language === "Hindi"
@@ -86,12 +109,37 @@ export class CallSession {
               ? "Koi response nahi mila, isliye main call end kar rahi hoon. Thank you for calling Aura Skincare!"
               : "Since I haven't heard anything, I'll end the call now. Thank you for calling Aura Skincare!";
         await this.speakSystemMessage(goodbye, true);
-        this.stop("silence_timeout");
+        // If TTS failed to send audio, end immediately; otherwise wait for goodbye playback_finished.
+        if (!this.awaitingPlaybackFinish) {
+          this.stop("silence_timeout");
+        }
       }
     }, delay);
   }
 
+  /**
+   * Called by the browser ONLY after the entire audio queue for the current
+   * turn/message has finished playing.
+   */
+  handlePlaybackFinished() {
+    if (!this.active) return;
+    this.isSpeaking = false;
+    this.awaitingPlaybackFinish = false;
+
+    if (this.pendingEndAfterPlayback) {
+      this.pendingEndAfterPlayback = false;
+      this.stop("silence_timeout");
+      return;
+    }
+
+    if (!this.isThinking) {
+      this.setStatus("Listening");
+      this.armSilenceTimer();
+    }
+  }
+
   async speakSystemMessage(text, isEnding = false) {
+    this.clearSilenceTimer();
     const turnId = `sys_${++this.turnSeq}`;
     this.send({
       type: "transcript",
@@ -102,14 +150,19 @@ export class CallSession {
     });
     this.setStatus("Speaking");
     this.isSpeaking = true;
+    this.awaitingPlaybackFinish = true;
+    if (isEnding) {
+      this.pendingEndAfterPlayback = true;
+    }
 
     try {
-      const tts = await synthesizeSpeech({
+      const tts = await this.ttsFn({
         text,
         pace: this.settings.speed,
         speaker: this.settings.voice,
         language: this.settings.language,
       });
+      if (!this.active) return;
       this.send({
         type: "audio",
         turnId,
@@ -118,12 +171,16 @@ export class CallSession {
         mimeType: tts.mimeType,
         text,
       });
+      this.send({ type: "audio_done", turnId });
     } catch (err) {
       this.send({ type: "error", message: `TTS error: ${err.message}` });
-    } finally {
       this.isSpeaking = false;
-      if (!isEnding && this.active) {
+      this.awaitingPlaybackFinish = false;
+      if (isEnding) {
+        this.pendingEndAfterPlayback = false;
+      } else if (this.active) {
         this.setStatus("Listening");
+        this.armSilenceTimer();
       }
     }
   }
@@ -135,18 +192,31 @@ export class CallSession {
     this.toolSession = createToolSession();
     this.settings = { ...this.settings, ...initialSettings };
     this.silenceStage = 0;
+    this.isThinking = false;
+    this.isSpeaking = false;
+    this.awaitingPlaybackFinish = false;
+    this.pendingEndAfterPlayback = false;
 
-    this.stt = createSttStream({
+    this.stt = this.sttFactory({
       onOpen: () => {
-        this.setStatus("Listening");
-        this.armSilenceTimer();
+        // Greeting plays on start; timer will arm once greeting's `playback_finished` arrives.
+        if (!this.isSpeaking && !this.awaitingPlaybackFinish) {
+          this.setStatus("Listening");
+          this.armSilenceTimer();
+        }
       },
       onInterim: (text) => {
+        // Ignore echo / tiny noise fragments while Aria is speaking or playing back
+        if (this.isSpeaking || this.awaitingPlaybackFinish) return;
+        const cleaned = String(text || "").trim();
+        if (cleaned.length < 2) return;
         this.silenceStage = 0;
         this.clearSilenceTimer();
-        this.send({ type: "interim", text });
+        this.send({ type: "interim", text: cleaned });
       },
       onUtteranceEnd: ({ text, speechEndAt, transcriptAt }) => {
+        // Ignore speaker echo while Aria is speaking (real interruptions trigger barge_in)
+        if (this.isSpeaking || this.awaitingPlaybackFinish) return;
         this.silenceStage = 0;
         this.clearSilenceTimer();
         this.handleCustomerTurn({ text, speechEndAt, transcriptAt });
@@ -192,7 +262,10 @@ export class CallSession {
       this.activeAbort.abort(new Error(reason));
       this.activeAbort = null;
     }
+    this.isThinking = false;
     this.isSpeaking = false;
+    this.awaitingPlaybackFinish = false;
+    this.pendingEndAfterPlayback = false;
   }
 
   handleBargeIn() {
@@ -244,7 +317,7 @@ export class CallSession {
     this.ttsChain = this.ttsChain.then(async () => {
       if (signal.aborted || !this.active) return;
       try {
-        const tts = await synthesizeSpeech({
+        const tts = await this.ttsFn({
           text,
           pace: this.settings.speed,
           speaker: this.settings.voice,
@@ -260,7 +333,10 @@ export class CallSession {
           metrics.firstRealAudioAt = now;
         }
 
+        metrics.audioChunksSent = (metrics.audioChunksSent || 0) + 1;
         this.isSpeaking = true;
+        this.awaitingPlaybackFinish = true;
+        this.clearSilenceTimer();
         this.setStatus("Speaking");
         this.send({
           type: "audio",
@@ -283,6 +359,7 @@ export class CallSession {
   async handleCustomerTurn({ text, speechEndAt, transcriptAt }) {
     if (!this.active) return;
     this.abortActiveTurn("new_turn");
+    this.clearSilenceTimer();
 
     const turnId = `t_${++this.turnSeq}`;
     const abortController = new AbortController();
@@ -298,9 +375,11 @@ export class CallSession {
       firstRealAudioAt: null,
       fillerPlaybackAt: null,
       realPlaybackAt: null,
+      audioChunksSent: 0,
     };
     this.currentMetrics.set(turnId, metrics);
 
+    this.isThinking = true;
     this.send({
       type: "transcript",
       role: "user",
@@ -342,7 +421,7 @@ export class CallSession {
 
       if (signal.aborted) return;
 
-      // Wait for all queued sentence TTS audio to be sent
+      // Wait until all sentence TTS chunks have been sent to the browser
       await this.ttsChain;
       if (signal.aborted) return;
 
@@ -360,6 +439,12 @@ export class CallSession {
       if (this.toolSession.handoff) {
         this.send({ type: "handoff", handoff: this.toolSession.handoff });
       }
+
+      if (metrics.audioChunksSent > 0) {
+        // Tell browser no more chunks will arrive for this turn; browser will send
+        // `playback_finished` ONLY after the entire queue finishes playing.
+        this.send({ type: "audio_done", turnId });
+      }
     } catch (err) {
       if (signal.aborted || err?.name === "AbortError") return;
       this.send({
@@ -370,8 +455,11 @@ export class CallSession {
       if (this.activeAbort === abortController) {
         this.activeAbort = null;
       }
-      this.isSpeaking = false;
-      if (this.active) {
+      this.isThinking = false;
+      // Only return to Listening and start the silence timer immediately if NO audio
+      // was sent (e.g., TTS failed). Otherwise wait for browser `playback_finished`.
+      if (!this.awaitingPlaybackFinish && this.active) {
+        this.isSpeaking = false;
         this.setStatus("Listening");
         this.armSilenceTimer();
       }
