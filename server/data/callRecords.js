@@ -133,17 +133,46 @@ export function createPostgresCallStore(databaseUrl, PoolClass = pg.Pool) {
   };
 }
 
+/**
+ * In-memory-only store (used in production if Postgres is unavailable, so we
+ * NEVER write to the ephemeral/read-only local filesystem on Vercel).
+ */
+export function createMemoryCallStore() {
+  let records = [];
+  let seq = 0;
+
+  return {
+    type: "memory",
+    async init() {},
+    async nextCallId() {
+      seq += 1;
+      return `CALL-${String(seq).padStart(4, "0")}`;
+    },
+    async save(record) {
+      records.unshift(record);
+      return record;
+    },
+    async list() {
+      return structuredClone(records);
+    },
+    async get(callId) {
+      const found = records.find((r) => r.call_id === callId);
+      return found ? structuredClone(found) : null;
+    },
+  };
+}
+
 let activeStore = createCallRecordStore();
 let storageWarning = null;
 
 /**
  * Initialize the default store on server startup.
- * Uses Neon/Postgres when DATABASE_URL is set; falls back cleanly to local JSON if unset or unreachable,
- * and exposes a visible warning whenever configured Postgres cannot be reached (especially in production).
+ * Uses Neon/Postgres when DATABASE_URL is set.
+ * Never writes to the local filesystem in production (Vercel / NODE_ENV=production).
  */
 export async function initCallStore() {
   storageWarning = null;
-  const isProd = process.env.NODE_ENV === "production";
+  const isProd = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
 
   if (config.databaseUrl && !config.databaseUrl.includes("your_database_url")) {
     const pgStore = createPostgresCallStore(config.databaseUrl);
@@ -154,23 +183,22 @@ export async function initCallStore() {
       return activeStore;
     } catch (err) {
       storageWarning = isProd
-        ? "Database connection failed in production: call history is temporarily saving to ephemeral local storage and may be lost on restart or redeploy."
+        ? "Database connection failed in production: call history is using temporary in-memory storage (no local disk writes) and will be lost on restart or redeploy."
         : `Postgres unreachable (${err.message}); using temporary local JSON file fallback.`;
       console.warn(`[CallRecords] WARNING: ${storageWarning}`);
       await pgStore.close?.().catch(() => {});
     }
+  } else if (isProd) {
+    storageWarning =
+      "DATABASE_URL is not configured in production: call history is using temporary in-memory storage (no local disk writes) and will be lost on restart or redeploy.";
+    console.warn(`[CallRecords] WARNING: ${storageWarning}`);
   } else {
-    if (isProd) {
-      storageWarning =
-        "DATABASE_URL is not configured in production: call history is saving to ephemeral local storage and will be lost on restart or redeploy.";
-      console.warn(`[CallRecords] WARNING: ${storageWarning}`);
-    } else {
-      console.log(
-        "[CallRecords] DATABASE_URL not set; using local JSON fallback (server/data/call_history.json)."
-      );
-    }
+    console.log(
+      "[CallRecords] DATABASE_URL not set; using local JSON fallback (server/data/call_history.json)."
+    );
   }
-  activeStore = createCallRecordStore();
+
+  activeStore = isProd ? createMemoryCallStore() : createCallRecordStore();
   await activeStore.init();
   return activeStore;
 }

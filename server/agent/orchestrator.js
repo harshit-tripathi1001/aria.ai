@@ -8,7 +8,7 @@
 
 import { buildSystemPrompt } from "./prompt.js";
 import { createChatCompletion, createChatCompletionStream } from "./llm.js";
-import { TOOL_DEFINITIONS, executeTool } from "./tools.js";
+import { TOOL_DEFINITIONS, executeToolAsync } from "./tools.js";
 
 const MAX_TOOL_ROUNDS = 4;
 const MAX_HISTORY_MESSAGES = 12;
@@ -139,7 +139,7 @@ export async function runAgentTurn({
     for (const tc of toolCalls) {
       const name = tc?.function?.name || "";
       const rawArgs = tc?.function?.arguments || "{}";
-      const result = executeTool(name, rawArgs, session);
+      const result = await executeToolAsync(name, rawArgs, session);
       toolEvents.push({ id: tc.id, name, args: rawArgs, result });
       history.push({
         role: "tool",
@@ -266,7 +266,7 @@ export async function runAgentTurnStream({
     for (const tc of toolCalls) {
       const name = tc?.function?.name || "";
       const rawArgs = tc?.function?.arguments || "{}";
-      const result = executeTool(name, rawArgs, session);
+      const result = await executeToolAsync(name, rawArgs, session);
       const evt = { id: tc.id, name, args: rawArgs, result };
       toolEvents.push(evt);
       onToolEvent?.(evt);

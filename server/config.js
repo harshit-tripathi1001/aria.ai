@@ -61,6 +61,11 @@ export const config = {
   silenceCheckInMs: 8000,
   silenceEndCallMs: 8000,
 
-  // Optional hosted Postgres URL (Neon). Falls back to local JSON file if empty.
+  // Vercel Fluid compute max call duration (300s limit):
+  // warn at 255s (4m 15s), wrap up politely at 285s (4m 45s) so the record saves cleanly.
+  maxCallDurationWarningMs: Number(process.env.MAX_CALL_WARNING_MS || 255000),
+  maxCallDurationEndMs: Number(process.env.MAX_CALL_END_MS || 285000),
+
+  // Optional hosted Postgres URL (Neon). Falls back to local JSON file if empty (dev only).
   databaseUrl: process.env.DATABASE_URL || "",
 };

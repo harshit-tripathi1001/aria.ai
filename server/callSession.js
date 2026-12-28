@@ -52,10 +52,18 @@ export class CallSession {
     // Injectable dependencies / timings for unit testing
     this.silenceCheckInMs = options.silenceCheckInMs ?? config.silenceCheckInMs;
     this.silenceEndCallMs = options.silenceEndCallMs ?? config.silenceEndCallMs;
+    this.maxCallDurationWarningMs =
+      options.maxCallDurationWarningMs ?? config.maxCallDurationWarningMs;
+    this.maxCallDurationEndMs =
+      options.maxCallDurationEndMs ?? config.maxCallDurationEndMs;
     this.ttsFn = options.ttsFn ?? synthesizeSpeech;
     this.sttFactory = options.sttFactory ?? createSttStream;
     this.callStore = options.callStore ?? defaultCallStore;
     this.summaryLlmFn = options.summaryLlmFn;
+
+    this.maxWarnTimer = null;
+    this.maxEndTimer = null;
+    this.maxEndSafetyTimer = null;
 
     this.callId = null;
     this.startedAt = null;
@@ -91,6 +99,68 @@ export class CallSession {
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
+    }
+  }
+
+  clearMaxDurationTimers() {
+    if (this.maxWarnTimer) {
+      clearTimeout(this.maxWarnTimer);
+      this.maxWarnTimer = null;
+    }
+    if (this.maxEndTimer) {
+      clearTimeout(this.maxEndTimer);
+      this.maxEndTimer = null;
+    }
+    if (this.maxEndSafetyTimer) {
+      clearTimeout(this.maxEndSafetyTimer);
+      this.maxEndSafetyTimer = null;
+    }
+  }
+
+  /**
+   * Arm timers for Vercel Fluid compute's 300s function limit:
+   *  - Warn the caller politely before time runs out
+   *  - End the call politely and save the call record before Vercel terminates the socket
+   */
+  armMaxDurationTimers() {
+    this.clearMaxDurationTimers();
+    if (!this.active) return;
+
+    if (this.maxCallDurationWarningMs > 0) {
+      this.maxWarnTimer = setTimeout(async () => {
+        if (!this.active) return;
+        const warning =
+          this.settings.language === "Hindi"
+            ? "एक छोटी सी सूचना: इस कॉल के लिए लगभग 45 सेकंड बाकी हैं। कृपया अपना सवाल जल्दी पूरा करें।"
+            : this.settings.language === "Hinglish"
+              ? "Ek chhota update: is call mein lagbhag 45 seconds bache hain. Main aapki kya last help kar sakti hoon?"
+              : "Just a quick heads-up: we have about 45 seconds left on this call. Is there anything else I can help you with?";
+        await this.speakSystemMessage(warning, false);
+      }, this.maxCallDurationWarningMs);
+    }
+
+    if (this.maxCallDurationEndMs > 0) {
+      this.maxEndTimer = setTimeout(async () => {
+        if (!this.active) return;
+        this.clearSilenceTimer();
+        this.abortActiveTurn("max_duration");
+        this.endReason = "max_duration";
+        const goodbye =
+          this.settings.language === "Hindi"
+            ? "इस कॉल की अधिकतम समय सीमा पूरी हो गई है। मैं अब कॉल समाप्त कर रही हूँ। ऑरा स्किनकेयर को कॉल करने के लिए धन्यवाद!"
+            : this.settings.language === "Hinglish"
+              ? "Is call ki maximum time limit poori ho gayi hai, isliye main call end kar rahi hoon. Thank you for calling Aura Skincare!"
+              : "We have reached the maximum length for this call, so I'll end it now. Thank you for calling Aura Skincare!";
+        await this.speakSystemMessage(goodbye, true);
+        if (!this.awaitingPlaybackFinish) {
+          this.stop("max_duration");
+        } else {
+          // Safety cap so the record ALWAYS saves before Vercel's hard 300s cutoff
+          this.maxEndSafetyTimer = setTimeout(() => {
+            if (this.active) this.stop("max_duration");
+          }, 4000);
+        }
+      }, this.maxCallDurationEndMs);
     }
   }
 
@@ -274,7 +344,8 @@ export class CallSession {
       return;
     }
 
-    // Brief warm greeting
+    // Brief warm greeting + arm Vercel 300s safety timers
+    this.armMaxDurationTimers();
     const greeting =
       this.settings.language === "Hindi"
         ? "नमस्ते! मैं आरिया हूँ ऑरा स्किनकेयर से। आज मैं आपकी कैसे मदद कर सकती हूँ?"
@@ -572,6 +643,7 @@ export class CallSession {
     if (!this.active) return;
     this.active = false;
     this.clearSilenceTimer();
+    this.clearMaxDurationTimers();
     this.abortActiveTurn(reason);
     if (this.stt) {
       this.stt.close();

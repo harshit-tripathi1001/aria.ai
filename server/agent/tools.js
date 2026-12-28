@@ -12,7 +12,9 @@
 
 import {
   verifyAndGetOrder,
+  verifyAndGetOrderAsync,
   cancelOrder,
+  cancelOrderAsync,
   isExplicitConfirmation,
   isExplicitDecline,
 } from "../data/orders.js";
@@ -344,4 +346,166 @@ export function executeTool(name, rawArgs = {}, session = null) {
     default:
       return { ok: false, error: `Unknown tool: ${name}` };
   }
+}
+
+/**
+ * Async version used by the live voice orchestrator so order lookups & cancellations
+ * read/write directly to Neon Postgres when DATABASE_URL is configured.
+ */
+export async function executeToolAsync(name, rawArgs = {}, session = null) {
+  let args = rawArgs;
+  if (typeof rawArgs === "string") {
+    try {
+      args = JSON.parse(rawArgs);
+    } catch {
+      return { ok: false, error: "Invalid JSON arguments passed to tool." };
+    }
+  }
+  if (!args || typeof args !== "object") args = {};
+
+  if (name === "get_order_details") {
+    const locked = checkVerificationLock(session);
+    if (locked) return locked;
+
+    const result = await verifyAndGetOrderAsync(args.order_id, args.phone_last4);
+    if (result.missing_fields) return result;
+    if (session && !session.toolsUsed.includes(name)) session.toolsUsed.push(name);
+
+    if (result.verified) {
+      if (session) {
+        session.customerVerified = true;
+        session.orderId = result.order.order_id;
+        session.customerName = result.order.customer;
+      }
+      return result;
+    }
+
+    if (result.isMismatch) {
+      const state = recordFailedAttempt(session);
+      return {
+        ...result,
+        attempts_used: state.attempts,
+        attempts_remaining: state.remaining,
+        verification_locked: state.locked,
+        offer_human_transfer: state.locked,
+        error: state.locked
+          ? "Too many wrong verification attempts. Politely apologize and offer to connect the customer to a human agent using transfer_to_human."
+          : result.error,
+      };
+    }
+    return result;
+  }
+
+  if (name === "cancel_order") {
+    const locked = checkVerificationLock(session);
+    if (locked) return locked;
+
+    const lookup = await verifyAndGetOrderAsync(args.order_id, args.phone_last4);
+    if (lookup.missing_fields) return lookup;
+    if (session && !session.toolsUsed.includes(name)) session.toolsUsed.push(name);
+
+    if (!lookup.ok) {
+      if (lookup.isMismatch) {
+        const state = recordFailedAttempt(session);
+        return {
+          ok: false,
+          cancelled: false,
+          verified: false,
+          attempts_used: state.attempts,
+          attempts_remaining: state.remaining,
+          verification_locked: state.locked,
+          offer_human_transfer: state.locked,
+          error: state.locked
+            ? "Too many wrong verification attempts. Politely apologize and offer to connect the customer to a human agent using transfer_to_human."
+            : lookup.error,
+        };
+      }
+      return { ok: false, cancelled: false, verified: false, error: lookup.error };
+    }
+
+    const order = lookup.order;
+    if (session) {
+      session.customerVerified = true;
+      session.orderId = order.order_id;
+      session.customerName = order.customer;
+    }
+
+    if (order.status !== "Processing") {
+      if (session) session.pendingCancellation = null;
+      return cancelOrderAsync(order.order_id, args.phone_last4, false);
+    }
+
+    if (!session) {
+      return {
+        ok: false,
+        cancelled: false,
+        verified: true,
+        needs_confirmation: true,
+        order_id: order.order_id,
+        error: "Cancellation requires a verified session and two-turn customer confirmation.",
+      };
+    }
+
+    const pending = session.pendingCancellation;
+    const sameOrderPending = pending && pending.orderId === order.order_id;
+
+    if (!sameOrderPending) {
+      session.pendingCancellation = {
+        orderId: order.order_id,
+        item: order.item,
+        requestedAtTurn: session.turnIndex,
+      };
+      return {
+        ok: false,
+        cancelled: false,
+        verified: true,
+        needs_confirmation: true,
+        pending_cancellation: true,
+        order_id: order.order_id,
+        item: order.item,
+        instruction: `Do NOT say the order is marked, pending, or cancelled. Only repeat order ${order.order_id} (${order.item}) and ask the customer for a clear yes to cancel it.`,
+      };
+    }
+
+    if (session.turnIndex <= pending.requestedAtTurn) {
+      return {
+        ok: false,
+        cancelled: false,
+        verified: true,
+        needs_confirmation: true,
+        same_turn_blocked: true,
+        order_id: order.order_id,
+        error:
+          "Wait for the customer's next reply before completing cancellation. Ask them clearly to confirm with yes.",
+      };
+    }
+
+    if (isExplicitDecline(session.lastUserMessage)) {
+      session.pendingCancellation = null;
+      return {
+        ok: false,
+        cancelled: false,
+        verified: true,
+        declined: true,
+        order_id: order.order_id,
+        error: `Customer declined cancellation. Order ${order.order_id} remains Processing.`,
+      };
+    }
+
+    if (!isExplicitConfirmation(session.lastUserMessage)) {
+      return {
+        ok: false,
+        cancelled: false,
+        verified: true,
+        needs_confirmation: true,
+        order_id: order.order_id,
+        error: `The customer's latest message was not a clear yes. Ask again clearly whether to cancel ${order.order_id} (${order.item}).`,
+      };
+    }
+
+    session.pendingCancellation = null;
+    return cancelOrderAsync(order.order_id, args.phone_last4, true);
+  }
+
+  return executeTool(name, args, session);
 }
